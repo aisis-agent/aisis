@@ -2,7 +2,12 @@
 +++ backend/ha-intents.ts
 @@ -19,0 +20 @@
 +import { executeTvAppIntent, parseTvAppIntent, executeFireplaceIntent, parseFireplaceIntent } from './tv-app-intents'
-@@ -1279,0 +1281,35 @@
+@@ -917,0 +919,4 @@
++    // A deferred launch phrase must repeat through the same bounded readiness check, before the brain fallback.
++    if (parseTvAppIntent(resolved.text) !== null || parseFireplaceIntent(resolved.text) !== null) {
++      return await matchFastIntentCore(resolved.text, { noCorrect: true, speakerLevel }) ?? { kind: 'llm', text: resolved.text }
++    }
+@@ -1279,0 +1285,38 @@
 +    // An explicit TV app request always targets the TV/Chromecast pair, even from another speaker.
 +    const tvApp = parseTvAppIntent(text)
 +    if (tvApp !== null) {
@@ -14,6 +19,8 @@
 +        },
 +        readNative: async () => await currentEntity(config, 'media_player.televizor')
 +      })
++      // Silent launches need an action record; otherwise repeat selects an older command.
++      if (outcome.status === 'confirmed' && trace !== undefined) trace.executed = { phrase: trace.phrase, resolved: { text, type: 'brain' } }
 +      logger.info(`Fast TV application ${tvApp.app}: ${outcome.status}`)
 +      return outcome.status === 'confirmed'
 +        ? { kind: 'reply', quasarDirectives: earconDirectives('on'), text: null }
@@ -32,6 +39,7 @@
 +        readNative: async () => await currentEntity(config, 'media_player.home'),
 +        readReadiness: async () => await currentEntity(config, 'sensor.living_room_fireplace')
 +      })
++      if (outcome.status === 'confirmed' && trace !== undefined) trace.executed = { phrase: trace.phrase, resolved: { text, type: 'brain' } }
 +      logger.info(`Fast projector fireplace: ${outcome.status}`)
 +      return outcome.status === 'confirmed'
 +        ? { kind: 'reply', quasarDirectives: earconDirectives('on'), text: null }
