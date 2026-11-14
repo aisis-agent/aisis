@@ -18,7 +18,7 @@ The baseline was read from the actual active `aisis-quasar-prod-blue` image, not
 
 - Image: `sha256:b05533500fe7e99c90cb47137ac3a5af99aaa71034fc3ccb01dbaa69e72661f9`
 - `/src/backend/ha-intents.ts`: `d27745ec7670384fe960b409f3ccdfed4f1043773a31a8c9b38671041c85cebc`
-- Reviewed patched matcher: `245c920baafb0709493e30547c147ebc50d475513595c10c4663708478a3cca9`
+- Reviewed patched matcher: `1a2dbd6429e912712a4c0c630443771389420de3a2c3f943cd9dd502b4585052`
 
 `prepare_overlay.py --baseline FILE --output-dir NEW_DIRECTORY` checks that baseline, applies the exact small patch with no fuzz, checks the result and copies the new helper. It emits a source manifest and private automatic execution log. It does not deploy or launch devices.
 
@@ -28,6 +28,14 @@ The existing blue/green stage, corpus, dialog, idle-color readiness and switch c
 
 On the managed RunPod runner, use Node26 and TypeScript5.9.3 for the actual-matcher contract harness:
 
-`AISIS_ACTIVE_MATCHER_SOURCE=/path/to/captured-or-patched-ha-intents.ts node --experimental-vm-modules --test tests/*.mjs`
+`AISIS_ACTIVE_MATCHER_SOURCE=/path/to/captured-or-patched-ha-intents.ts AISIS_TURN_MEMORY_SOURCE=/path/to/captured-turn-memory.ts node --experimental-vm-modules --test tests/*.mjs`
 
-The actual-matcher tests evaluate the captured production matcher with external service modules isolated; they prove the new dispatch location, exact nonblocking service payload, and error/cache boundaries. Pure tests exercise the complete phrase grammar and bounded one-shot action. They complement the original corpus/dialog gates and do not prove physical app launch.
+The actual-matcher tests evaluate the captured production matcher with the captured production `turn-memory.ts` and external service modules isolated; they prove the new dispatch location, exact nonblocking service payload, and error/cache boundaries. Pure tests exercise the complete phrase grammar and bounded one-shot action. They complement the original corpus/dialog gates and do not prove physical app launch.
+
+Confirmed launches record their phrase in the existing deferred-text action slot. Explicit command repeats re-enter the same one-shot launch and readiness path, with a fresh four-second budget. Pending, rejected or uncertain launches stay spoken replies: plain and command-specific repeats say that reply again without dispatching or selecting an older command. The existing history size, expiry, voice preference, answer-only repeats and repeat-recording policy remain unchanged.
+
+The captured production `turn-memory.ts` used by the sequential regression has SHA-256 `0c2ee7e4be189e6d5c159f23a5492459c2d4b850102b1b4690bfb64c84ef3c19`. Each harness instance evaluates that actual source with the actual matcher in one VM; memory functions are not stubbed. Clock and network boundaries remain isolated. Regressions cover older volume isolation, explicit command repeats, pending/failure replies, repeat readiness, expiry and overlapping text/voice turns for both targets.
+
+The existing HA proxy classifies the three named launch scripts as non-replayable. A transport failure returns HTTP502 with `X-Aisis-Delivery: unknown` and `{"delivery":"unknown","queued":false}`. Lost proxy responses, the three-second fetch timeout and HTTP202 remain unconfirmed delivery: AISIS says the command may have run, emits no success earcon, reads no pre-existing native state and never automatically retries. Genuine HTTP401/403 remain known rejections. Successful HTTP200 still requires the native confirmation above; accepted but unobserved launches remain pending. Install the corrected proxy before this client, inspect its queued count before restarting, and keep it installed if the client is rolled back.
+
+If an explicit repeat of a confirmed launch loses its response, its uncertainty reply replaces the older confirmed history. Further repeats say that uncertainty without another POST. Other repeat recording behavior stays unchanged.
