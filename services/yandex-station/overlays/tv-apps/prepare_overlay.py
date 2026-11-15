@@ -13,12 +13,15 @@ import tempfile
 import time
 
 BASE_SHA256 = "d27745ec7670384fe960b409f3ccdfed4f1043773a31a8c9b38671041c85cebc"
-PATCHED_SHA256 = "245c920baafb0709493e30547c147ebc50d475513595c10c4663708478a3cca9"
+PATCHED_SHA256 = "c84c47f9d291d182d9decc0bc82b1a294c3c8a7a7af543d882a8d9192dfef268"
 BASE_IMAGE_ID = "sha256:b05533500fe7e99c90cb47137ac3a5af99aaa71034fc3ccb01dbaa69e72661f9"
 HERE = Path(__file__).resolve().parent
 
 def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+def exit_status(exc: SystemExit) -> int:
+    return exc.code if isinstance(exc.code, int) else int(exc.code is not None)
 
 def main() -> int:
     started = time.monotonic()
@@ -74,6 +77,9 @@ def main() -> int:
         logger.info("overlay_ready directory=%s manifest=%s files=%s",
                     args.output_dir, manifest_path, len(manifest["files"]))
         result = 0
+    except SystemExit as exc:
+        result = exit_status(exc)
+        raise
     except Exception as exc:
         logger.error("preparation_failed type=%s reason=%s", type(exc).__name__, str(exc))
         if created is not None:
