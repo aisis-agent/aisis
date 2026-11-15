@@ -3,7 +3,9 @@
 
 Serves 127.0.0.1:8790. Proxies REST calls to Home Assistant while it is up,
 answers state reads from a persistent cache while it is down, and queues
-service calls until HA returns. Keeps the voice stack (quasar container
+service calls until HA returns, except the named one-shot media launch scripts.
+A lost launch response is unknown delivery and is never queued or replayed.
+Keeps the voice stack (quasar container
 ha-intents layer) working across HA restarts without its own restarts.
 
 Endpoints (auth header optional; the real HA token is added here):
@@ -13,7 +15,9 @@ Endpoints (auth header optional; the real HA token is added here):
   GET  /api/states/<entity_id> -> live, or cache with X-Aisis-Cache: stale
   POST /api/template           -> live, or cached rendering with stale header
   POST /api/services/...       -> live, or 202 + queue (X-Aisis-Queue: 1,
-                                   X-Aisis-Eta: <seconds>)
+                                   X-Aisis-Eta: <seconds>); named media launches
+                                   return 502 + delivery: unknown, queued: false
+                                   on transport failure instead of queueing
 Anything else: proxied when HA is up, 503 otherwise.
 
 Config: ~/.local/share/aisis/ha.config.json ({url, token}).
@@ -31,6 +35,7 @@ import statistics
 import time
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -56,6 +61,50 @@ SEED_OUTAGES_S = [
     13, 78, 434, 7, 179, 145, 33, 269, 8, 17, 7, 6, 91, 91, 61, 12, 91, 91, 1,
 ]
 OUTAGE_WINDOW = 40
+
+# Reopening an app after recovery can undo a subsequent user action or power on TV.
+ONE_SHOT_SCRIPTS = frozenset({
+    'script.living_room_netflix',
+    'script.living_room_youtube',
+    'script.living_room_fireplace',
+})
+
+
+def is_one_shot_service(path: str, body: dict | None) -> bool:
+    """Classify requests that may start the protected launch scripts."""
+    parts = path.split('/')
+    if len(parts) != 5 or parts[:3] != ['', 'api', 'services']:
+        return False
+    # HA decodes dynamic route segments once; preserve the original forwarded path.
+    domain, service = (urllib.parse.unquote(part).lower() for part in parts[3:])
+    if domain == 'script' and 'script.' + service in ONE_SHOT_SCRIPTS:
+        return True
+    if (domain not in ('script', 'homeassistant')
+            or service not in ('turn_on', 'toggle') or not isinstance(body, dict)):
+        return False
+    # HA combines these selectors with explicit IDs; their members are unknown here.
+    for selector in ('area_id', 'floor_id', 'device_id', 'label_id'):
+        selection = body.get(selector)
+        if selection and selection != 'none':
+            return True
+    return has_one_shot_entity(body.get('entity_id'))
+
+
+def has_one_shot_entity(entities) -> bool:
+    if isinstance(entities, str):
+        entities = entities.split(',')
+    if not isinstance(entities, list):
+        return False
+    for entity in entities:
+        if not isinstance(entity, str):
+            continue
+        target = entity.strip().lower()
+        # HA expands groups and match-all targets before dispatching to scripts.
+        if (target in ONE_SHOT_SCRIPTS or target == 'all'
+                or target.startswith('group.')):
+            return True
+    return False
+
 
 _lock = threading.Lock()
 _ha_up = False
@@ -281,6 +330,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(status, raw)
                 return
             report_down()
+            if is_one_shot_service(path, body):
+                # HA may have accepted the launch before its reply was lost.
+                self._send(502, b'{"delivery": "unknown", "queued": false}',
+                           {'X-Aisis-Delivery': 'unknown'})
+                return
             with _lock:
                 _queue.append((path, body))
                 queued = len(_queue)
@@ -292,8 +346,8 @@ class Handler(BaseHTTPRequestHandler):
         status, raw, _ = ha_request(path, body)
         if status:
             self._send(status, raw)
-        else:
-            self._send(503, b'{"error": "ha down"}')
+            return
+        self._send(503, b'{"error": "ha down"}')
 
 
 def main() -> int:
