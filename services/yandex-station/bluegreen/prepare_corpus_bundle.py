@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Read-only export of an AISIS candidate's exact corpus runtime for RunPod."""
+"""Read-only export of an AISIS candidate's exact corpus runtime for RunPod.
+
+Inventory failure diagnostics expose fixed reason codes and the process return code.
+"""
 from __future__ import annotations
 import argparse
 from copy import deepcopy
@@ -26,6 +29,37 @@ def inspect_image(container: str) -> str:
         raise ValueError("invalid_container_image_id")
     return image
 
+INVENTORY_REASONS = frozenset({
+    "candidate_bundled_syntax_parser_missing", "source_not_allowlisted",
+    "recursive_vendor_outside_node_modules", "vendor_outside_node_modules",
+    "unsupported_source_resolution_config", "unsupported_source_directory_resolution",
+    "unsupported_source_module_loading", "unsupported_source_jsx_configuration",
+    "relative_source_dependency_missing", "unexpected_external_source_dependency",
+    "package_manifest_not_found", "package_resolution_alias_mismatch",
+    "required_runtime_or_fixture_missing", "runtime_config_missing",
+    "unsupported_config_inventory", "unsupported_config_cache_key",
+    "absolute_symbolic_link", "external_symbolic_link", "unsupported_symbolic_link_target",
+    "unsupported_runtime_override", "unsupported_nonsensitive_flag", "non_regular_export_entry",
+})
+
+
+def inventory_failure_reason(stderr: str) -> str:
+    # Error text can contain source excerpts and secrets; only fixed codes escape.
+    diagnostic = stderr[:8192]
+    for reason in re.findall(r"^Error: ([a-z_]+)(?=:|\s*$)", diagnostic, re.MULTILINE):
+        if reason in INVENTORY_REASONS:
+            return reason
+    native_reasons = {"ERR_INVALID_PACKAGE_CONFIG": "invalid_package_config",
+                      "EACCES": "permission_denied", "ENOENT": "missing_file",
+                      "MODULE_NOT_FOUND": "missing_module"}
+    for code in re.findall(r"code:\s*['\"]([A-Z_]+)['\"]", diagnostic):
+        if code in native_reasons:
+            return native_reasons[code]
+    if re.search(r"^SyntaxError:", diagnostic, re.MULTILINE):
+        return "invalid_syntax"
+    return "unclassified"
+
+
 def inspect_inputs(container: str) -> dict:
     result = subprocess.run(
         ["docker", "exec", container, "/usr/local/bin/node", "-e",
@@ -33,7 +67,8 @@ def inspect_inputs(container: str) -> dict:
         capture_output=True, text=True, timeout=50,
     )
     if result.returncode:
-        raise RuntimeError("candidate_runtime_inventory_failed")
+        reason = inventory_failure_reason(result.stderr)
+        raise RuntimeError(f"candidate_runtime_inventory_failed reason={reason} returncode={result.returncode}")
     value = json.loads(result.stdout)
     if not value["file_sha256"] or value["corpus_rows"] < 1:
         raise ValueError("empty_runtime_inventory")
