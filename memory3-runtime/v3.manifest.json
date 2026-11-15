@@ -1,0 +1,8 @@
+{
+  "base_image_id": "sha256:b05533500fe7e99c90cb47137ac3a5af99aaa71034fc3ccb01dbaa69e72661f9",
+  "baseline_sha256": "d27745ec7670384fe960b409f3ccdfed4f1043773a31a8c9b38671041c85cebc",
+  "files": {
+    "backend/ha-intents.ts": "a2691033ec1c2a70a650d015dc1b08c48f5f82e8e613dfa7d5eb1b23c1d564af",
+    "backend/tv-app-intents.ts": "840f8b36bada379bc422fe8bb30328458ebab060427b2971452825fa1f3039f4"
+  }
+}
