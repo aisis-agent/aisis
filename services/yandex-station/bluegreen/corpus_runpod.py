@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Run the existing AISIS corpus gate on a frozen image through RunPod only."""
+"""Run the existing AISIS corpus gate on a frozen image through RunPod only.
+
+Each artifact is prepared and Git-staged privately before immutable publication.
+"""
 from __future__ import annotations
 import argparse
-from copy import deepcopy
+import fcntl
 import hashlib
 import json
 import logging
@@ -352,21 +355,37 @@ def managed_command(bundle: Path, source_id: str) -> list[str]:
             "--", "python3", "corpus_runpod.py", "--remote"]
 
 
-def prepare_input_bundle(state: Path, snapshot: Path, source: dict) -> Path:
-    bundle = state / bundle_key(source, digest_file(Path(__file__)))
-    bundle.mkdir(exist_ok=True, mode=0o700)
-    for name in ("manifest.json", "rootfs.tar.gz"):
-        incoming, target = snapshot / name, bundle / name
-        if target.exists() and digest_file(target) != digest_file(incoming):
-            raise ValueError("immutable bundle path already holds different bytes")
-        if not target.exists():
-            shutil.copy2(incoming, target)
-    shutil.copy2(Path(__file__), bundle / "corpus_runpod.py")
-    # runpod-run requires its primary input to be a Git checkout. This is an
-    # artifact-only repository: no application history or credentials are copied.
+def stage_input_bundle(bundle: Path) -> None:
+    # The artifact repository gives runpod-run its existing independent identity.
     subprocess.run(["git", "init", "--quiet", str(bundle)], check=True, timeout=10)
     subprocess.run(["git", "-C", str(bundle), "add", "--",
                     "manifest.json", "rootfs.tar.gz", "corpus_runpod.py"], check=True, timeout=20)
+
+
+def prepare_input_bundle(state: Path, snapshot: Path, source: dict) -> Path:
+    key = bundle_key(source, digest_file(Path(__file__)))
+    bundle = state / key
+    incoming = {"manifest.json": snapshot / "manifest.json",
+                "rootfs.tar.gz": snapshot / "rootfs.tar.gz",
+                "corpus_runpod.py": Path(__file__)}
+    # This artifact's publication/staging lock is independent of runner/review locks.
+    lock_fd = os.open(state / ("." + key + ".prepare.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    with os.fdopen(lock_fd, "a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if bundle.exists():
+            for name, original in incoming.items():
+                target = bundle / name
+                if target.is_symlink() or not target.is_file() or digest_file(target) != digest_file(original):
+                    raise ValueError("immutable bundle path already holds different bytes")
+            stage_input_bundle(bundle)
+        else:
+            with tempfile.TemporaryDirectory(prefix="." + key + ".prepare-", dir=state) as temporary:
+                prepared = Path(temporary) / "bundle"
+                prepared.mkdir(mode=0o700)
+                for name, original in incoming.items():
+                    shutil.copy2(original, prepared / name)
+                stage_input_bundle(prepared)
+                prepared.rename(bundle)
     return bundle
 
 
