@@ -1,0 +1,92 @@
+--- backend/ha-intents.ts
++++ backend/ha-intents.ts
+@@ -19,0 +20 @@
++import { executeTvAppIntent, parseTvAppIntent, executeFireplaceIntent, parseFireplaceIntent } from './tv-app-intents'
+@@ -68,0 +70,17 @@
++const LAUNCH_UNCERTAIN_TEXT = 'Доставка команды не подтверждена. Она могла выполниться.'
++
++class HaLaunchUncertainError extends Error {}
++
++async function callLaunchScript (config: { token: string, url: string }, entityId: string): Promise<void> {
++  let response: Response
++  try {
++    response = await haFetch(config, '/api/services/script/turn_on', { entity_id: entityId })
++  } catch {
++    throw new HaLaunchUncertainError('Launch delivery is unknown')
++  }
++  if (response.headers.get('x-aisis-delivery') === 'unknown' || response.status === 202) {
++    throw new HaLaunchUncertainError('Launch delivery is unconfirmed')
++  }
++  if (!response.ok) throw new Error('Home Assistant rejected the launch request')
++}
++
+@@ -88,0 +107 @@
++  repeatedTurn?: Turn
+@@ -89,0 +109 @@
++  launchPhrase?: string
+@@ -917,0 +938,4 @@
++    // A deferred launch phrase must repeat through the same bounded readiness check, before the brain fallback.
++    if (parseTvAppIntent(resolved.text) !== null || parseFireplaceIntent(resolved.text) !== null) {
++      return await matchFastIntentCore(resolved.text, { noCorrect: true, speakerLevel }) ?? { kind: 'llm', text: resolved.text }
++    }
+@@ -1134 +1158,5 @@
+-  if (question === null) return await executeResolved(config, turn.action.resolved, speakerLevel)
++  if (question === null) {
++    const trace = turnTrace.getStore()
++    if (trace !== undefined) trace.repeatedTurn = turn
++    return await executeResolved(config, turn.action.resolved, speakerLevel)
++  }
+@@ -1175,0 +1204,2 @@
++    // Supersede only the selected launch; a newer eligible command must keep its priority.
++    if (trace.repeatedTurn !== undefined && latestTurn('command') !== trace.repeatedTurn) return result
+@@ -1177 +1207,3 @@
+-      action: result.text === null ? trace.executed : null,
++      // Spoken launch outcomes stay eligible for command repeats across later answer-only turns.
++      action: result.text === null ? trace.executed : trace.launchPhrase === undefined ? null
++        : { phrase: trace.launchPhrase, resolved: { text: result.text, type: 'say' } },
+@@ -1180,2 +1212,2 @@
+-      heard: rawText,
+-      origin: options.origin ?? 'voice',
++      heard: trace.launchPhrase ?? rawText,
++      origin: trace.repeatedTurn?.origin ?? options.origin ?? 'voice',
+@@ -1216 +1248,2 @@
+-        if (trace !== undefined) trace.skipRecording = true
++        // Every nonconfirmed launch reply replaces its confirmed action; ordinary repeats stay unrecorded.
++        if (trace !== undefined) trace.skipRecording = trace.launchPhrase === undefined || repeated.kind !== 'reply' || repeated.text === null
+@@ -1279,0 +1313,32 @@
++    // An explicit TV app request always targets the TV/Chromecast pair, even from another speaker.
++    const tvApp = parseTvAppIntent(text)
++    if (tvApp !== null) {
++      if (trace !== undefined) trace.launchPhrase = text
++      const outcome = await executeTvAppIntent(tvApp, {
++        callScript: async entityId => await callLaunchScript(config, entityId),
++        readNative: async () => await currentEntity(config, 'media_player.televizor')
++      })
++      // Silent launches need an action record; otherwise repeat selects an older command.
++      if (outcome.status === 'confirmed' && trace !== undefined) trace.executed = { phrase: trace.phrase, resolved: { text, type: 'brain' } }
++      logger.info(`Fast TV application ${tvApp.app}: ${outcome.status}`)
++      return outcome.status === 'confirmed'
++        ? { kind: 'reply', quasarDirectives: earconDirectives('on'), text: null }
++        : { kind: 'reply', quasarDirectives: [], text: `Команда отправлена. Открытие ${tvApp.label} на телевизоре пока не подтверждено.` }
++    }
++
++    // The named fireplace is the fixed Kodi video, regardless of the speaker's room.
++    const fireplace = parseFireplaceIntent(text)
++    if (fireplace !== null) {
++      if (trace !== undefined) trace.launchPhrase = text
++      const outcome = await executeFireplaceIntent(fireplace, {
++        callScript: async entityId => await callLaunchScript(config, entityId),
++        readNative: async () => await currentEntity(config, 'media_player.home'),
++        readReadiness: async () => await currentEntity(config, 'sensor.living_room_fireplace')
++      })
++      if (outcome.status === 'confirmed' && trace !== undefined) trace.executed = { phrase: trace.phrase, resolved: { text, type: 'brain' } }
++      logger.info(`Fast projector fireplace: ${outcome.status}`)
++      return outcome.status === 'confirmed'
++        ? { kind: 'reply', quasarDirectives: earconDirectives('on'), text: null }
++        : { kind: 'reply', quasarDirectives: [], text: 'Команда отправлена. Воспроизведение камина на проекторе пока не подтверждено.' }
++    }
++
+@@ -1362,0 +1428,3 @@
++    if (error instanceof HaLaunchUncertainError) {
++      return { kind: 'reply', quasarDirectives: [], text: LAUNCH_UNCERTAIN_TEXT }
++    }
