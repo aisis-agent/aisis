@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Run the existing AISIS corpus gate on a frozen image through RunPod only."""
+"""Run the existing AISIS corpus gate on a frozen image through RunPod only.
+
+Each artifact is prepared and Git-staged privately before immutable publication.
+"""
 from __future__ import annotations
 import argparse
-from copy import deepcopy
+import fcntl
 import hashlib
 import json
 import logging
@@ -11,6 +14,8 @@ from pathlib import Path, PurePosixPath
 import posixpath
 import pwd
 import re
+import selectors
+import signal
 import shutil
 import subprocess
 import sys
@@ -38,6 +43,7 @@ TEST_ENVIRONMENT = {
     "AISIS_ADAPTER_LAYA_URL": "http://127.0.0.1:9/laya",
 }
 MAX_LOG_BYTES = 2_000_000
+COMMAND_TIMEOUT_S = 420
 
 
 def digest_bytes(data: bytes) -> str:
@@ -270,6 +276,52 @@ def bootstrap(bundle: Path, expected: str, logger: logging.Logger) -> None:
     logger.info("bootstrap verified files=%s symlinks=%s node=%s",
                 len(source["file_sha256"]), len(source.get("symlinks", {})), source["runtime"]["node"])
 
+def capture_required_command(command: tuple, *, cwd: str, env: dict,
+                             logger: logging.Logger) -> subprocess.CompletedProcess:
+    """Bound raw bytes before decoding; retain private diagnostics on every outcome."""
+    descriptor, output_path = tempfile.mkstemp(prefix="aisis-corpus-output-", suffix=".log")
+    logger.info("required_output_log path=%s", output_path)
+    process = None
+    captured = 0
+    deadline = time.monotonic() + COMMAND_TIMEOUT_S
+    try:
+        with os.fdopen(descriptor, "w+b") as output:
+            try:
+                process = subprocess.Popen(command, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                                           stderr=subprocess.STDOUT, start_new_session=True)
+                with selectors.DefaultSelector() as selector:
+                    selector.register(process.stdout, selectors.EVENT_READ)
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0 or not selector.select(remaining):
+                            raise subprocess.TimeoutExpired(command, COMMAND_TIMEOUT_S)
+                        chunk = os.read(process.stdout.fileno(), min(65536, MAX_LOG_BYTES - captured + 1))
+                        if not chunk:
+                            break
+                        retained = chunk[:MAX_LOG_BYTES - captured]
+                        output.write(retained)
+                        captured += len(retained)
+                        if len(retained) != len(chunk):
+                            raise ValueError("test log exceeded the bounded capture")
+                status = process.wait(timeout=max(0, deadline - time.monotonic()))
+                output.seek(0)
+                # Match text=True's strict UTF-8 and universal newline behavior.
+                text = output.read().decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+                return subprocess.CompletedProcess(command, status, text)
+            finally:
+                if process is not None:
+                    # Only this new session's group is owned, including pipe-holding children.
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    finally:
+                        process.wait()
+                        process.stdout.close()
+    finally:
+        logger.info("required_output_retained path=%s bytes=%s", output_path, captured)
+
+
 def remote_run(bundle: Path, logger: logging.Logger) -> int:
     source = json.loads((bundle / "manifest.json").read_text())
     root = bundle / "rootfs"
@@ -284,10 +336,7 @@ def remote_run(bundle: Path, logger: logging.Logger) -> int:
     for command in COMMANDS:
         logger.info("required_test_start command=%s cwd=%s", list(command), CORPUS_CWD)
         started = time.monotonic()
-        result = subprocess.run(command, cwd=CORPUS_CWD, env=environment,
-                                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=420)
-        if len(result.stdout.encode()) > MAX_LOG_BYTES:
-            raise ValueError("test log exceeded the bounded capture")
+        result = capture_required_command(command, cwd=CORPUS_CWD, env=environment, logger=logger)
         receipt["runs"].append({"argv": list(command), "cwd": CORPUS_CWD, "exit": result.returncode,
                                 "output": result.stdout, "output_sha256": digest_bytes(result.stdout.encode())})
         logger.info("required_test_end command=%s exit=%s seconds=%.3f output_sha256=%s",
@@ -352,21 +401,82 @@ def managed_command(bundle: Path, source_id: str) -> list[str]:
             "--", "python3", "corpus_runpod.py", "--remote"]
 
 
-def prepare_input_bundle(state: Path, snapshot: Path, source: dict) -> Path:
-    bundle = state / bundle_key(source, digest_file(Path(__file__)))
-    bundle.mkdir(exist_ok=True, mode=0o700)
-    for name in ("manifest.json", "rootfs.tar.gz"):
-        incoming, target = snapshot / name, bundle / name
-        if target.exists() and digest_file(target) != digest_file(incoming):
-            raise ValueError("immutable bundle path already holds different bytes")
-        if not target.exists():
-            shutil.copy2(incoming, target)
-    shutil.copy2(Path(__file__), bundle / "corpus_runpod.py")
-    # runpod-run requires its primary input to be a Git checkout. This is an
-    # artifact-only repository: no application history or credentials are copied.
+def stage_input_bundle(bundle: Path) -> None:
+    # The artifact repository gives runpod-run its existing independent identity.
     subprocess.run(["git", "init", "--quiet", str(bundle)], check=True, timeout=10)
     subprocess.run(["git", "-C", str(bundle), "add", "--",
                     "manifest.json", "rootfs.tar.gz", "corpus_runpod.py"], check=True, timeout=20)
+
+
+def verify_published_staging(bundle: Path, incoming: dict[str, Path]) -> None:
+    """Inspect immutable staging without acquiring or removing Git's index lock."""
+    names = set(incoming)
+    if (bundle.is_symlink() or (bundle / ".git").is_symlink()
+            or not (bundle / ".git").is_dir()
+            or {entry.name for entry in bundle.iterdir()} != names | {".git"}):
+        raise ValueError("published bundle has unexpected entries or repository")
+
+    def read_git(*arguments: str) -> bytes:
+        return subprocess.check_output(["git", "-C", str(bundle), *arguments],
+                                       stderr=subprocess.PIPE, timeout=10)
+
+    try:
+        if (Path(os.fsdecode(read_git("rev-parse", "--show-toplevel")).strip()).resolve() != bundle.resolve()
+                or Path(os.fsdecode(read_git("rev-parse", "--absolute-git-dir")).strip()).resolve()
+                != (bundle / ".git").resolve()):
+            raise ValueError("published bundle repository identity differs")
+        common = Path(os.fsdecode(read_git("rev-parse", "--git-common-dir")).strip())
+        if (bundle / common).resolve() != (bundle / ".git").resolve():
+            raise ValueError("published bundle has a foreign Git common directory")
+        entries = {}
+        for entry in read_git("ls-files", "--stage", "-z").split(b"\0"):
+            if not entry:
+                continue
+            metadata, name = entry.split(b"\t", 1)
+            mode, blob, stage = metadata.decode("ascii").split()
+            name = os.fsdecode(name)
+            if stage != "0" or name in entries:
+                raise ValueError("published bundle has incomplete staging")
+            entries[name] = (mode, blob)
+        expected = {}
+        for name in names:
+            mode = "100755" if incoming[name].stat().st_mode & 0o111 else "100644"
+            working_mode = "100755" if (bundle / name).stat().st_mode & 0o111 else "100644"
+            if working_mode != mode:
+                raise ValueError("published bundle file mode differs from immutable input")
+            blob = read_git("hash-object", "--no-filters", "--", name).decode("ascii").strip()
+            read_git("cat-file", "-e", blob + "^{blob}")
+            expected[name] = (mode, blob)
+        if entries != expected:
+            raise ValueError("published bundle index differs from immutable files")
+    except (subprocess.CalledProcessError, OSError, UnicodeError) as error:
+        raise ValueError("published bundle staging could not be verified") from error
+
+
+def prepare_input_bundle(state: Path, snapshot: Path, source: dict) -> Path:
+    key = bundle_key(source, digest_file(Path(__file__)))
+    bundle = state / key
+    incoming = {"manifest.json": snapshot / "manifest.json",
+                "rootfs.tar.gz": snapshot / "rootfs.tar.gz",
+                "corpus_runpod.py": Path(__file__)}
+    # This artifact's publication/staging lock is independent of runner/review locks.
+    lock_fd = os.open(state / ("." + key + ".prepare.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    with os.fdopen(lock_fd, "a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if bundle.exists():
+            for name, original in incoming.items():
+                target = bundle / name
+                if target.is_symlink() or not target.is_file() or digest_file(target) != digest_file(original):
+                    raise ValueError("immutable bundle path already holds different bytes")
+            verify_published_staging(bundle, incoming)
+        else:
+            with tempfile.TemporaryDirectory(prefix="." + key + ".prepare-", dir=state) as temporary:
+                prepared = Path(temporary) / "bundle"
+                prepared.mkdir(mode=0o700)
+                for name, original in incoming.items():
+                    shutil.copy2(original, prepared / name)
+                stage_input_bundle(prepared)
+                prepared.rename(bundle)
     return bundle
 
 
