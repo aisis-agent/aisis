@@ -1,7 +1,10 @@
+// Run with the captured matcher and turn-memory source, isolating only external services.
+// Silent launch turns must remain selectable by repeat instead of reviving an older volume command.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { createHash } from 'node:crypto';
 import ts from 'typescript';
 const transpile=code=>ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -9,7 +12,10 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 const matcher=process.env.AISIS_ACTIVE_MATCHER_SOURCE;
 assert.ok(matcher,'AISIS_ACTIVE_MATCHER_SOURCE must be the captured actual production matcher or its patched result');
 const file=fs.readFileSync(matcher,'utf8');
-const sleep=()=>Promise.resolve();
+const memory=process.env.AISIS_TURN_MEMORY_SOURCE;
+assert.ok(memory,'AISIS_TURN_MEMORY_SOURCE must be the captured actual production turn-memory.ts');
+const memoryFile=fs.readFileSync(memory,'utf8');
+assert.equal(createHash('sha256').update(memoryFile).digest('hex'),'0c2ee7e4be189e6d5c159f23a5492459c2d4b850102b1b4690bfb64c84ef3c19','regressions require the pinned actual turn-memory source');
 function importedNames(specifier){
 const names=new Set();
 for(const match of file.matchAll(/import\s+([\s\S]*?)\s+from\s+['"]([^'"]+)['"]/g)){
@@ -21,10 +27,25 @@ for(const match of file.matchAll(/import\s+([\s\S]*?)\s+from\s+['"]([^'"]+)['"]/
  return names;
 }
 async function load(current='on',appId='com.netflix.ninja',responseStatus=200,stale=false,native={}){
+ let clockOffset=0;
+ class Clock extends Date {
+  constructor(...args){super(...(args.length?args:[Date.now()+clockOffset]))}
+  static now(){return Date.now()+clockOffset}
+ }
  const calls=[],reads=[],state={state:current,attributes:native.attributes??{app_id:appId}};
+ const postResponse=async(pathname,options)=>{
+   calls.push({path:pathname,body:JSON.parse(options.body)});await native.gate;
+   if(native.postMode==='response-lost')throw new TypeError('synthetic accepted response loss');
+   if(native.postMode==='timeout')await new Promise((resolve,reject)=>{
+    const hold=setTimeout(()=>reject(new Error('production abort signal did not fire')),3500);
+    options.signal.addEventListener('abort',()=>{clearTimeout(hold);reject(options.signal.reason)},{once:true});
+   });
+   return new Response(native.responseBody??'[]',{status:native.responseStatus??responseStatus,headers:native.responseHeaders??{}});
+ };
  const fetch=async(url,options={})=>{
   const pathname=new URL(url).pathname;
-  if(options.method==='POST'){calls.push({path:pathname,body:JSON.parse(options.body)});return new Response('[]',{status:responseStatus})}
+  if(pathname==='/api/template')return new Response('');
+  if(options.method==='POST')return await postResponse(pathname,options);
   if(pathname==='/api/states/'+(native.entity??'media_player.televizor')){reads.push(native.entity??'media_player.televizor');return new Response(JSON.stringify(state),{headers:stale?{'x-aisis-cache':'stale'}:{}})}
   if(pathname==='/api/states/sensor.living_room_fireplace'){
    reads.push('sensor.living_room_fireplace');
@@ -34,17 +55,16 @@ async function load(current='on',appId='com.netflix.ninja',responseStatus=200,st
   if(pathname==='/api/states')return new Response('[]');
   return new Response('');
  };
- const context=vm.createContext({console,fetch,Response,AbortSignal,URL,Map,Set,Date,JSON,Number,String,Promise,
-  setTimeout:(fn,ms)=>{if(ms>=1000)return setTimeout(fn,ms);queueMicrotask(fn);return 0},clearTimeout:timer=>clearTimeout(timer),
-  process:{env:{AISIS_HA_URL:'http://ha.test',AISIS_HA_TOKEN:'test-only-token',AISIS_FAST_EARCON:'off'}}});
+ const context=vm.createContext({console,fetch,Response,AbortSignal,URL,Map,Set,Date:Clock,JSON,Number,String,Promise,
+  setTimeout:(fn,ms)=>{if(ms>=1000)return setTimeout(fn,ms);queueMicrotask(()=>{clockOffset+=ms;fn()});return 0},clearTimeout:timer=>clearTimeout(timer),
+  process:{env:{AISIS_HA_URL:'http://ha.test',AISIS_HA_TOKEN:'test-only-token',AISIS_FAST_EARCON:native.earcon??'off'}}});
  const generic={
   allowCorrection:()=>false,confirmationQuestion:()=>'',describeCorrection:()=>'',eligible:()=>false,endsMidPhrase:()=>false,noteAsked:()=>{},requestCorrection:async()=>null,shadowOnly:()=>true,
-  parseEndDialog:()=>null,matchEntityQuery:()=>null,
+  parseEndDialog:()=>null,matchEntityQuery:()=>({confidence:0,kind:'none',text:''}),
   composeNumeral:()=>({value:0}),editDistance:()=>99,NUMBER_WORDS:{},normalize:s=>s.toLowerCase().replace(/ё/g,'е').trim(),parseNumbers:()=>[],splitSentences:s=>[s],tokenize:s=>s.split(/\s+/),
   decideCatalog:()=>({tier:'llm'}),isNarrativeVerbForm:()=>false,LIGHT_WORDS:[],OFF_VERBS:['выключ'],ON_VERBS:['включ'],parseUtterance:()=>({tokens:[]}),
   tryMediaControl:async()=>null,tryMusicIntent:async()=>null,parseMediaControl:()=>null,shadowClassify:()=>{},
   DEFAULT_VOLUME_STEP_PCT:10,doneText:()=>'',failureText:()=>'',findSetting:()=>null,getSettings:()=>[],getValue:()=>null,matchSettingQuery:()=>null,postValue:()=>null,queryAnswer:()=>'',refreshSettings:async()=>{},volumeLevels:()=>1,volumeStepPct:()=>10,
-  latestAction:()=>null,latestTurn:()=>null,parseRepeat:()=>null,recordTurn:()=>{},
   getLogger:()=>({info:()=>{},debug:()=>{},warn:()=>{},error:()=>{}}),encodeProtobufStruct:x=>x,default:{},
   AsyncLocalStorage,readFileSync:()=>{throw Error('no config file')},writeFileSync:()=>{}
  };
@@ -52,7 +72,9 @@ async function load(current='on',appId='com.netflix.ninja',responseStatus=200,st
  async function linker(specifier){
   if(cache.has(specifier))return cache.get(specifier);
   let mod;
-  if(specifier==='./tv-app-intents'){
+  if(specifier==='./turn-memory'){
+   mod=new vm.SourceTextModule(transpile(memoryFile),{context,identifier:'actual-turn-memory'});
+  }else if(specifier==='./tv-app-intents'){
    const code=fs.readFileSync(new URL('../src/backend/tv-app-intents.ts',import.meta.url),'utf8');
    mod=new vm.SourceTextModule(transpile(code),{context,identifier:'tv-app-intents'});
   }else{
@@ -63,7 +85,7 @@ async function load(current='on',appId='com.netflix.ninja',responseStatus=200,st
  }
  const entry=new vm.SourceTextModule(transpile(file),{context,identifier:'actual-ha-intents'});
  await entry.link(linker);await entry.evaluate();
- return {calls,reads,match:entry.namespace.matchFastIntent};
+ return {calls,reads,state,transport:native,match:entry.namespace.matchFastIntent,memory:cache.get('./turn-memory').namespace,advance:ms=>{clockOffset+=ms}};
 }
 test('actual matcher routes app before generic device/music recognition, using nonblocking script service',async()=>{
  for(const [phrase,entity,packageId] of [
@@ -117,3 +139,245 @@ test('actual fireplace matcher rejects stale or foreign readiness even with the 
   assert.equal(api.calls.length,1);assert.equal(result.kind,'reply');assert.equal(typeof result.text,'string');assert.ok(result.text.length);
  }
 });
+
+const launches=[
+ {phrase:'открой Netflix',entity:'script.living_room_netflix',state:'on',native:{}},
+ {phrase:'включи камин на проекторе',entity:'script.living_room_fireplace',state:'playing',native:{entity:'media_player.home',attributes:{media_title:'fireplace-fastily-1080p.webm'}}}
+];
+function noVolume(result){
+ assert.ok(!result?.quasarDirectives?.some(d=>/^sound_/.test(d.Name)),'repeat must not replay the older volume command');
+}
+async function priorVolume(api){
+ const volume=await api.match('громче',{origin:'voice',speakerLevel:4});
+ assert.equal(volume.text,null);
+ assert.ok(volume.quasarDirectives.some(d=>/^sound_/.test(d.Name)),'seed the real matcher volume action');
+ assert.equal(api.memory.latestTurn('command').action.resolved.type,'volume');
+}
+for(const launch of launches){
+ test(`actual memory: confirmed ${launch.entity} replaces old volume for explicit repeats`,async()=>{
+  for(const repeat of ['повтори','повтори последнюю команду']){
+   const api=await load(launch.state,undefined,200,false,{...launch.native,earcon:'on'});
+   await priorVolume(api);
+   const launched=await api.match(launch.phrase,{origin:'voice'});
+   assert.equal(launched.text,null);
+   assert.deepEqual(Array.from(launched.quasarDirectives,d=>d.Name),['local_audio_file_play']);
+   const repeated=await api.match(repeat,{origin:'voice'});
+   noVolume(repeated);
+   assert.equal(repeated.text,null);
+   assert.deepEqual(Array.from(repeated.quasarDirectives,d=>d.Name),['local_audio_file_play']);
+   assert.deepEqual(api.calls.map(c=>c.body.entity_id),[launch.entity,launch.entity]);
+   assert.equal(api.memory.latestTurn('command').heard,launch.phrase);
+  }
+ });
+ test(`actual memory: pending and failed ${launch.entity} repeat the truthful reply without dispatch`,async()=>{
+  for(const [status,state,stale] of [[200,'off',false],[200,launch.state,true],[500,launch.state,false],[202,launch.state,false]]){
+   const api=await load(state,undefined,status,stale,launch.native);
+   await priorVolume(api);
+   const launched=await api.match(launch.phrase,{origin:'voice'});
+   assert.equal(typeof launched.text,'string');assert.ok(launched.text.length);
+   const repeated=await api.match('повтори',{origin:'voice'});
+   noVolume(repeated);assert.equal(repeated.text,launched.text);
+   assert.equal(api.calls.length,1);
+   assert.equal(api.memory.latestTurn('any').heard,launch.phrase);
+  }
+ });
+ test(`actual memory: explicit repeat of ${launch.entity} uses the same pending verification path`,async()=>{
+  const api=await load(launch.state,undefined,200,false,launch.native);
+  await priorVolume(api);await api.match(launch.phrase,{origin:'voice'});
+  api.state.state='off';
+  const repeated=await api.match('повтори',{origin:'voice'});
+  noVolume(repeated);
+  assert.equal(typeof repeated.text,'string');assert.match(repeated.text,/пока не подтверждено/);
+  assert.deepEqual(api.calls.map(c=>c.body.entity_id),[launch.entity,launch.entity]);
+ });
+ test(`actual memory: answer-only repeat after ${launch.entity} preserves the last spoken answer`,async()=>{
+  const api=await load(launch.state,undefined,200,false,launch.native);
+  const answer=await api.match('2 + 2',{origin:'voice'});
+  assert.equal(answer.text,'Четыре');
+  await api.match(launch.phrase,{origin:'voice'});
+  assert.equal((await api.match('повтори ответ',{origin:'voice'})).text,answer.text);
+  assert.equal(api.calls.length,1);
+  assert.equal(api.memory.latestTurn('command').heard,launch.phrase);
+ });
+ test(`actual memory: confirmed ${launch.entity} expires with the existing repeat TTL`,async()=>{
+  const api=await load(launch.state,undefined,200,false,launch.native);
+  await priorVolume(api);await api.match(launch.phrase,{origin:'voice'});
+  api.advance(api.memory.REPEAT_TTL_MS+1);
+  assert.equal(api.memory.latestTurn('any'),null);
+  noVolume(await api.match('повтори',{origin:'voice'}));
+  assert.equal(api.calls.length,1);
+ });
+ test(`actual memory: overlapping text volume cannot replace voice ${launch.entity}`,async()=>{
+  let release;
+  const gate=new Promise(resolve=>{release=resolve});
+  const api=await load(launch.state,undefined,200,false,{...launch.native,gate});
+  await priorVolume(api);
+  const launching=api.match(launch.phrase,{origin:'voice'});
+  await api.match('громче',{origin:'text',speakerLevel:4});
+  release();await launching;
+  assert.equal(api.memory.latestTurn('any').heard,launch.phrase);
+  noVolume(await api.match('повтори',{origin:'voice'}));
+  assert.deepEqual(api.calls.map(c=>c.body.entity_id),[launch.entity,launch.entity]);
+ });
+}
+
+
+for(const launch of launches){
+ for(const mode of ['proxy-unknown','response-lost','timeout','unconfirmed202']){
+  test(`client acknowledgement: ${launch.entity} ${mode} stays uncertain with a real-memory barrier`,async()=>{
+   const status=mode==='proxy-unknown'?502:mode==='unconfirmed202'?202:200;
+   const api=await load(launch.state,undefined,status,false,{
+    ...launch.native,earcon:'on',postMode:mode,
+    responseHeaders:mode==='proxy-unknown'?{'x-aisis-delivery':'unknown'}:{},
+    responseBody:JSON.stringify({delivery:'unknown',queued:false})
+   });
+   await priorVolume(api);
+   const start=Date.now();
+   const result=await api.match(launch.phrase,{origin:'voice'});
+   const elapsed=Date.now()-start;
+   assert.equal(result.kind,'reply');
+   assert.equal(result.text,'Доставка команды не подтверждена. Она могла выполниться.');
+   assert.equal(result.quasarDirectives.length,0,'uncertainty must not emit success earcon');
+   assert.equal(api.reads.length,0,'pre-existing successful state must not confirm unknown delivery');
+   assert.equal(api.calls.length,1,'only one launch POST');
+   assert.ok(elapsed<4200,'reply must retain the four-second deadline');
+   if(mode==='timeout')assert.ok(elapsed>=2800,'exercise the real three-second abort signal');
+   for(const repeat of ['повтори','повтори последнюю команду']){
+    const repeated=await api.match(repeat,{origin:'voice'});
+    noVolume(repeated);
+    assert.equal(repeated.text,result.text,'repeat must preserve uncertainty rather than older commands');
+    assert.equal(repeated.quasarDirectives.length,0);
+   }
+   assert.equal(api.calls.length,1,'uncertain launch must not be replayed by repeat');
+  });
+ }
+ test(`client acknowledgement: ${launch.entity} pending launch blocks an older command-specific repeat`,async()=>{
+  const api=await load('off',undefined,200,false,launch.native);
+  await priorVolume(api);
+  const result=await api.match(launch.phrase,{origin:'voice'});
+  assert.match(result.text,/Команда отправлена.*пока не подтверждено/);
+  const repeated=await api.match('повтори последнюю команду',{origin:'voice'});
+  noVolume(repeated);assert.equal(repeated.text,result.text);assert.equal(api.calls.length,1);
+ });
+ test(`client acknowledgement: ${launch.entity} actual HTTP auth rejection remains a known rejection`,async()=>{
+  for(const status of [401,403]){
+   const api=await load(launch.state,undefined,status,false,{...launch.native,earcon:'on'});
+   const result=await api.match(launch.phrase,{origin:'voice'});
+   assert.match(result.text,/Не удалось выполнить/);
+   assert.doesNotMatch(result.text,/могла выполниться|Команда отправлена/);
+   assert.equal(result.quasarDirectives.length,0);assert.equal(api.reads.length,0);assert.equal(api.calls.length,1);
+  }
+ });
+}
+
+for(const launch of launches){
+ test(`repeated launch delivery: ${launch.entity} response loss replaces its older confirmed history`,async()=>{
+  const api=await load(launch.state,undefined,200,false,{...launch.native,earcon:'on'});
+  await priorVolume(api);
+  assert.equal((await api.match(launch.phrase,{origin:'voice'})).text,null);
+  api.transport.postMode='response-lost';
+  const uncertain=await api.match('повтори',{origin:'voice'});
+  assert.equal(uncertain.text,'Доставка команды не подтверждена. Она могла выполниться.');
+  assert.equal(api.calls.length,2,'the explicit first repeat makes one launch request');
+  for(const repeat of ['повтори','повтори последнюю команду']){
+   const repeated=await api.match(repeat,{origin:'voice'});
+   assert.equal(repeated.text,uncertain.text);noVolume(repeated);
+  }
+  assert.equal(api.calls.length,2,'uncertain repeat outcome must replace its prior confirmed action');
+ });
+}
+
+// Keep the full matcher and real memory across each consecutive-repeat chain.
+const nonconfirmedRepeats=[
+ ['readiness-off',{state:'off'}],
+ ['rejected401',{responseStatus:401}],
+ ['rejected403',{responseStatus:403}],
+ ['rejected500',{responseStatus:500}],
+ ['proxy-unknown',{responseStatus:502,responseHeaders:{'x-aisis-delivery':'unknown'}}],
+ ['response-lost',{postMode:'response-lost'}],
+ ['unconfirmed202',{responseStatus:202}]
+];
+for(const launch of launches){
+ for(const [outcome,transport] of nonconfirmedRepeats){
+  test(`consecutive launch repeats: ${launch.entity} ${outcome} becomes a spoken barrier`,async()=>{
+   for(const firstRepeat of ['повтори','повтори последнюю команду']){
+    const api=await load(launch.state,undefined,200,false,{...launch.native,earcon:'on'});
+    await priorVolume(api);
+    assert.equal((await api.match(launch.phrase,{origin:'voice'})).text,null);
+    Object.assign(api.transport,transport);
+    if(transport.state!==undefined)api.state.state=transport.state;
+    const failedRepeat=await api.match(firstRepeat,{origin:'voice'});
+    assert.equal(typeof failedRepeat.text,'string');assert.ok(failedRepeat.text.length);
+    assert.equal(failedRepeat.quasarDirectives.length,0);
+    assert.equal(api.calls.length,2,'only the initial explicit repeat launches once');
+    const barrier=api.memory.latestTurn('any');
+    // Readiness and delivery recover: a leaked old action would now launch successfully.
+    Object.assign(api.transport,{postMode:undefined,responseStatus:200,responseHeaders:{}});
+    api.state.state=launch.state;
+    for(const nextRepeat of ['повтори','повтори последнюю команду','повтори']){
+     const repeated=await api.match(nextRepeat,{origin:'voice'});
+     assert.equal(api.calls.length,2,`${outcome}: later ${nextRepeat} must not dispatch again`);
+     assert.equal(repeated.text,failedRepeat.text);noVolume(repeated);
+     assert.equal(repeated.quasarDirectives.length,0);
+    }
+    assert.equal(barrier.heard,launch.phrase,'record the launch provenance, not the repeat phrase');
+    assert.equal(barrier.spoken,failedRepeat.text);assert.equal(barrier.action,null);
+    assert.equal(api.memory.latestTurn('any'),barrier,'repeating a barrier must not refresh or fill history');
+   }
+  });
+ }
+ test(`nonconfirmed repeat lifetime: ${launch.entity} preserves expiry and bounded history`,async()=>{
+  const api=await load(launch.state,undefined,200,false,{...launch.native});
+  await priorVolume(api);await api.match(launch.phrase,{origin:'voice'});
+  api.state.state='off';
+  const pending=await api.match('повтори',{origin:'voice'});
+  assert.equal(typeof pending.text,'string');
+  const barrier=api.memory.latestTurn('any');
+  assert.equal(barrier.spoken,pending.text);
+  api.advance(api.memory.REPEAT_TTL_MS+1);
+  assert.equal(api.memory.latestTurn('any'),null);
+  assert.equal(await api.match('повтори',{origin:'voice'}),null);
+  assert.equal(api.calls.length,2);
+  await priorVolume(api);
+  for(let i=0;i<8;i++)await api.match('2 + 2',{origin:'voice'});
+  assert.equal(api.memory.latestTurn('command'),null,'existing eight-turn ring must evict the old command');
+ });
+ test(`overlapping nonconfirmed repeat: ${launch.entity} retains voice launch provenance`,async()=>{
+  const api=await load(launch.state,undefined,200,false,{...launch.native});
+  await priorVolume(api);await api.match(launch.phrase,{origin:'voice'});
+  let release;api.transport.gate=new Promise(resolve=>{release=resolve});
+  api.transport.responseStatus=403;
+  const repeating=api.match('повтори',{origin:'voice'});
+  await api.match('громче',{origin:'text',speakerLevel:4});
+  release();const rejected=await repeating;
+  assert.equal(typeof rejected.text,'string');
+  const barrier=api.memory.latestTurn('any');
+  assert.equal(barrier.heard,launch.phrase);assert.equal(barrier.origin,'voice');
+  assert.equal(barrier.spoken,rejected.text);
+  api.transport.responseStatus=200;
+  for(const phrase of ['повтори','повтори последнюю команду']){
+   const repeated=await api.match(phrase,{origin:'voice'});
+   assert.equal(api.calls.length,2);assert.equal(repeated.text,rejected.text);noVolume(repeated);
+  }
+ });
+}
+for(const origin of ['voice','text']){
+ test(`ordinary ${origin} repeats keep the existing non-recording policy`,async()=>{
+  const api=await load();
+  const volume=await api.match('громче',{origin,speakerLevel:4});
+  const command=api.memory.latestTurn('command');
+  for(const phrase of ['повтори','повтори последнюю команду','повтори']){
+   const repeated=await api.match(phrase,{origin,speakerLevel:4});
+   assert.equal(repeated.text,volume.text);
+   assert.ok(repeated.quasarDirectives.some(d=>/^sound_/.test(d.Name)));
+   assert.equal(api.memory.latestTurn('any'),command);
+  }
+  const answer=await api.match('2 + 2',{origin});
+  const spoken=api.memory.latestTurn('any');
+  for(const phrase of ['повтори','повтори ответ','повтори']){
+   assert.equal((await api.match(phrase,{origin})).text,answer.text);
+   assert.equal(api.memory.latestTurn('any'),spoken);
+  }
+  assert.equal(api.calls.length,0);
+ });
+}
