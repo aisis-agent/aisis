@@ -5,6 +5,8 @@ import hashlib
 import importlib.util
 import json
 import io
+import multiprocessing
+import queue
 import tarfile
 import tempfile
 import os
@@ -282,6 +284,104 @@ class CorpusWorkspaceContracts(unittest.TestCase):
                 gate.claim_alias(foreign, first)
             self.assertTrue(foreign.is_dir())
             self.assertFalse(foreign.is_symlink())
+
+def prepare_worker(state, snapshot, source, results, entered, release=None):
+    original = gate.shutil.copy2
+    def paused_copy(incoming, target, *args, **kwargs):
+        if Path(incoming).name == "manifest.json" and release is not None:
+            Path(target).write_bytes(Path(incoming).read_bytes()[:12])
+            entered.set()
+            if not release.wait(10):
+                raise TimeoutError("controlled copy pause expired")
+        return original(incoming,target,*args,**kwargs)
+    try:
+        if release is None:
+            entered.set()
+        with patch.object(gate.shutil,"copy2",side_effect=paused_copy):
+            result = gate.prepare_input_bundle(Path(state),Path(snapshot),source)
+        results.put(("ok",str(result)))
+    except Exception as error:
+        results.put(("error",str(error)))
+
+
+class CorpusPublicationContracts(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.state = self.root/"state"; self.state.mkdir()
+        self.snapshot = self.root/"snapshot"; self.snapshot.mkdir()
+        self.source = manifest()
+        (self.snapshot/"manifest.json").write_text(json.dumps(self.source))
+        (self.snapshot/"rootfs.tar.gz").write_bytes(b"synthetic-archive"*1024)
+
+    def assert_bundle(self, bundle):
+        for name in ["manifest.json","rootfs.tar.gz"]:
+            self.assertEqual((bundle/name).read_bytes(),(self.snapshot/name).read_bytes())
+        self.assertEqual((bundle/"corpus_runpod.py").read_bytes(),MODULE_PATH.read_bytes())
+        staged = subprocess.check_output(["git","-C",str(bundle),"diff","--cached","--name-only"],text=True)
+        self.assertEqual(set(staged.splitlines()),{"manifest.json","rootfs.tar.gz","corpus_runpod.py"})
+
+    def test_identical_concurrent_preparations_wait_for_complete_publication(self):
+        context = multiprocessing.get_context("fork")
+        results=context.Queue(); first_entered=context.Event(); second_entered=context.Event(); release=context.Event()
+        first=context.Process(target=prepare_worker,args=(str(self.state),str(self.snapshot),self.source,results,first_entered,release))
+        second=context.Process(target=prepare_worker,args=(str(self.state),str(self.snapshot),self.source,results,second_entered))
+        first.start()
+        try:
+            self.assertTrue(first_entered.wait(10),"first caller never reached controlled pause")
+            second.start()
+            self.assertTrue(second_entered.wait(10))
+            early = None
+            try: early=results.get(timeout=0.3)
+            except queue.Empty: pass
+            release.set()
+            first.join(10);second.join(10)
+            outcomes=([early] if early is not None else [])
+            while len(outcomes)<2: outcomes.append(results.get(timeout=10))
+            self.assertIsNone(early,"concurrent caller observed incomplete publication")
+            self.assertEqual([x[0] for x in outcomes],["ok","ok"],outcomes)
+            self.assertEqual(outcomes[0][1],outcomes[1][1])
+            self.assert_bundle(Path(outcomes[0][1]))
+        finally:
+            release.set()
+            for process in [first,second]:
+                if process.pid:
+                    process.join(10)
+                    if process.is_alive(): process.terminate();process.join(5)
+            results.close();results.join_thread()
+
+    def test_interrupted_copy_remains_retryable_and_preserves_foreign_scratch(self):
+        foreign=self.state/"foreign-partial";foreign.mkdir();(foreign/"keep").write_text("owned by another run")
+        original=gate.shutil.copy2
+        def interrupted(incoming,target,*args,**kwargs):
+            if Path(incoming).name=="rootfs.tar.gz":
+                Path(target).write_bytes(b"partial")
+                raise OSError("synthetic interrupted copy")
+            return original(incoming,target,*args,**kwargs)
+        with patch.object(gate.shutil,"copy2",side_effect=interrupted):
+            with self.assertRaisesRegex(OSError,"synthetic interrupted copy"):
+                gate.prepare_input_bundle(self.state,self.snapshot,self.source)
+        bundle=gate.prepare_input_bundle(self.state,self.snapshot,self.source)
+        self.assert_bundle(bundle)
+        self.assertEqual((foreign/"keep").read_text(),"owned by another run")
+
+    def test_complete_mismatch_is_rejected_without_replacing_bytes(self):
+        bundle=gate.prepare_input_bundle(self.state,self.snapshot,self.source)
+        (bundle/"rootfs.tar.gz").write_bytes(b"tampered-complete")
+        with self.assertRaisesRegex(ValueError,"immutable bundle"):
+            gate.prepare_input_bundle(self.state,self.snapshot,self.source)
+        self.assertEqual((bundle/"rootfs.tar.gz").read_bytes(),b"tampered-complete")
+
+    def test_distinct_digests_keep_distinct_repositories(self):
+        first=gate.prepare_input_bundle(self.state,self.snapshot,self.source)
+        changed=copy.deepcopy(self.source);changed["image_id"]="sha256:"+"9"*64
+        (self.snapshot/"manifest.json").write_text(json.dumps(changed))
+        second=gate.prepare_input_bundle(self.state,self.snapshot,changed)
+        self.assertNotEqual(first,second)
+        self.assertNotEqual(json.loads((first/"manifest.json").read_text())["image_id"],changed["image_id"])
+        self.assert_bundle(second)
+
 
 if __name__ == "__main__":
     unittest.main()
