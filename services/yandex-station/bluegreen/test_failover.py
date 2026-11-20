@@ -2,6 +2,7 @@
 is down, does not know the route, or skipped the probe for live traffic (found in review: a dead gateway made the watchdog
 restart a healthy recognizer that Home Assistant shares). A probe without a verdict neither counts nor clears a failure."""
 import http.server
+import os
 import tempfile
 import threading
 import time
@@ -38,6 +39,11 @@ class AsrComponentTest(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.state_dir = scratch.name
+        self.runtime_env = Path(scratch.name) / "runtime.env"
+        self.runtime_env.write_text("AISIS_WYOMING_URI=tcp://100.64.0.9:10300\n")
+        patcher = mock.patch.dict(os.environ, {"AISIS_RUNTIME_ENV": str(self.runtime_env)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     asr = next(comp for comp in failover.COMPONENTS if comp.name == "asr")
 
@@ -69,10 +75,12 @@ class AsrComponentTest(unittest.TestCase):
                             (504, "recognizer slow, refused or unreachable")):
             self.assertIsNone(self.verdict(status), why)
 
-    def test_two_503s_restart_the_recognizer_and_a_verdictless_probe_in_between_does_not_reset_the_count(self):
+    def two_503s_with_a_gap(self):
+        """The restarts the asr component asks for over three background probes answering 503, no verdict, 503."""
         dog = watchdog(self.state_dir)
         answers = iter([(False, "http 503"), (None, "http 202"), (False, "http 503")])
         restarts = []
+        history = []
 
         def tick():
             """One background probe cycle for the asr component, as tick() runs it (probe on the first tick of every 40)."""
@@ -92,14 +100,26 @@ class AsrComponentTest(unittest.TestCase):
                         break
                     time.sleep(0.01)
                 dog.tick(pool)                                   # reads the finished probe
+            history.append((list(restarts), dog.trackers["asr"].fails))
 
-        tick()
-        self.assertEqual(restarts, [])                           # one 503 is not enough
-        tick()
-        self.assertEqual(dog.trackers["asr"].fails, 1)           # no verdict: neither counted nor cleared
-        self.assertEqual(restarts, [])
-        tick()
-        self.assertEqual(restarts, [("wyoming-whisper.service", 600.0)])  # the second 503; a restart cannot fix a full disk, so not every minute
+        for _ in range(3):
+            tick()
+        return history
+
+    def test_two_503s_restart_the_recognizer_and_a_verdictless_probe_in_between_does_not_reset_the_count(self):
+        history = self.two_503s_with_a_gap()
+        self.assertEqual(history[0][0], [])                      # one 503 is not enough
+        self.assertEqual(history[1], ([], 1))                    # no verdict: neither counted nor cleared
+        self.assertEqual(history[2][0], [("wyoming-whisper.service", 600.0)])  # the second 503; a restart cannot fix a full disk, so not every minute
+
+    def test_after_a_switch_the_unit_that_serves_the_new_uri_is_restarted(self):
+        self.runtime_env.write_text("AISIS_WYOMING_URI=tcp://127.0.0.1:10301\n")
+        self.assertEqual(self.two_503s_with_a_gap()[2][0], [("wyoming-gigaam.service", 600.0)])
+
+    def test_a_recognizer_the_watchdog_does_not_own_is_not_restarted_but_the_incident_stands(self):
+        self.runtime_env.write_text("AISIS_WYOMING_URI=tcp://127.0.0.1:10999\n")
+        history = self.two_503s_with_a_gap()
+        self.assertEqual(history[2][0], [])
 
     def test_a_slow_asr_probe_does_not_hold_up_the_tick(self):
         """background=True is why: the quasar failover decision of a tick must not wait for a hung recognizer's probe."""
@@ -116,6 +136,30 @@ class AsrComponentTest(unittest.TestCase):
             dog.tick(pool)
             self.assertLess(time.monotonic() - started, 1.0)
             self.assertIn("asr", dog.pending)               # still running; its verdict is read by a later tick
+
+
+class RecognizerUnitTest(unittest.TestCase):
+    """The unit the `asr` component restarts follows AISIS_WYOMING_URI (the one setting a recogniser switch changes)."""
+
+    def unit_for(self, text):
+        with tempfile.TemporaryDirectory() as scratch:
+            env = Path(scratch) / "runtime.env"
+            if text is not None:
+                env.write_text(text)
+            return failover.recognizer_unit(env)
+
+    def test_each_known_port_maps_to_its_unit(self):
+        self.assertEqual(self.unit_for("AISIS_WYOMING_URI=tcp://100.64.0.9:10300\n"), "wyoming-whisper.service")
+        self.assertEqual(self.unit_for("AISIS_WYOMING_URI=tcp://127.0.0.1:10301\n"), "wyoming-gigaam.service")
+
+    def test_the_last_assignment_wins_and_quotes_are_stripped(self):
+        self.assertEqual(self.unit_for("AISIS_WYOMING_URI=tcp://h:10300\nOTHER=1\nAISIS_WYOMING_URI='tcp://127.0.0.1:10301'\n"),
+                         "wyoming-gigaam.service")
+
+    def test_a_recognizer_the_watchdog_does_not_own_is_never_restarted(self):
+        self.assertIsNone(self.unit_for("AISIS_WYOMING_URI=tcp://127.0.0.1:10999\n"))
+        self.assertIsNone(self.unit_for("OTHER=1\n"))
+        self.assertIsNone(self.unit_for(None))
 
 
 if __name__ == "__main__":

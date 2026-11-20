@@ -31,11 +31,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import socket
 import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -49,6 +52,27 @@ CLOCK_CHECK_EVERY_S = 300.0
 
 MAINTENANCE_MAX_AGE_S = 900.0
 RESTART_COOLDOWN_S = 30.0
+
+# The recogniser the gateway talks to is chosen by ONE setting, AISIS_WYOMING_URI in runtime.env. Which unit serves a URI is
+# fixed by its TCP port, so a switch (and its rollback) is that one line and the `asr` component restarts the right unit.
+ASR_UNITS = {10300: "wyoming-whisper.service", 10301: "wyoming-gigaam.service"}
+
+
+def recognizer_unit(env_file: Path | None = None) -> str | None:
+    """The systemd unit that serves AISIS_WYOMING_URI (read from runtime.env at restart time, so no watchdog restart follows a
+    switch), or None when the port is not one of ASR_UNITS: a recogniser the watchdog does not own is never restarted."""
+    path = env_file or Path(os.environ.get("AISIS_RUNTIME_ENV") or Path.home() / ".config" / "aisis" / "runtime.env")
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    uri = None
+    for line in lines:
+        match = re.match(r"\s*AISIS_WYOMING_URI\s*=\s*(.*?)\s*$", line)
+        if match:
+            uri = match.group(1).strip("'\"")   # the last assignment wins, as in a systemd EnvironmentFile
+    port = re.search(r":(\d+)$", uri or "")
+    return ASR_UNITS.get(int(port.group(1))) if port else None
 
 
 @dataclass(frozen=True)
@@ -64,6 +88,7 @@ class Component:
     fails_on: int | None = None  # http: 200 = healthy, this status = failed, any other answer (gateway down, 202 busy, 501, route missing) = no verdict
     background: bool = False  # probe off the tick (a slow probe must not delay the quasar failover decision), result read once done
     restart_cooldown_s: float | None = None  # minimum gap between two restarts of this component (None = RESTART_COOLDOWN_S)
+    unit_of: Callable[[], str | None] | None = None  # the unit to restart is looked up when needed (None result: restart nothing); `unit` is the default it documents
 
 
 COMPONENTS = (
@@ -72,11 +97,11 @@ COMPONENTS = (
     # A real transcription of silence through the gateway (stt_wyoming.py /healthz/asr), roughly once a minute: the
     # recognizer once kept answering while every transcription died on a full temp directory (2026-11-17).
     # The recognizer is restarted only on the gateway's explicit 503 (the recognizer answered wrongly); a dead gateway, one
-    # that predates the route, a timeout or a probe skipped for live traffic gives no verdict, and restarting Wyoming (shared with Home
-    # Assistant) could not fix any of those. At most one restart per 10 minutes: a restart cannot fix a full disk or a bad
+    # that predates the route, a timeout or a probe skipped for live traffic gives no verdict, and restarting the recogniser
+    # (Wyoming may be shared with Home Assistant) could not fix any of those. At most one restart per 10 minutes: a restart cannot fix a full disk or a bad
     # language setting either, and then the incident alert is what matters, not a model reload every minute.
     Component("asr", "http", "http://127.0.0.1:31121/healthz/asr", unit="wyoming-whisper.service", every=40, timeout=8.0,
-              fails_on=503, background=True, restart_cooldown_s=600.0),
+              fails_on=503, background=True, restart_cooldown_s=600.0, unit_of=recognizer_unit),
     Component("pm", "http", "http://127.0.0.1:31118/health", unit="aisis-station-pm.service"),
     Component("ha-cli", "http", "http://127.0.0.1:8795/health", unit="aisis-ha-cli.service"),
     Component("postgres", "container", "aisis-yandex-postgres-1", container="aisis-yandex-postgres-1", every=3),
@@ -300,8 +325,11 @@ class Watchdog:
             if tracker.fails < needed or quiet:
                 continue
             self.open_incident(comp.name, tracker, f"{comp.name} не отвечает ({detail}), перезапускаю")
-            if comp.unit:
-                self.restart_unit(comp.unit, comp.name, comp.restart_cooldown_s or RESTART_COOLDOWN_S)
+            unit = comp.unit_of() if comp.unit_of else comp.unit
+            if comp.unit_of and unit is None:
+                self.event("restart_skipped", target=comp.name, reason="no unit serves the configured recogniser")
+            elif unit:
+                self.restart_unit(unit, comp.name, comp.restart_cooldown_s or RESTART_COOLDOWN_S)
             elif comp.container:
                 self.restart_container(comp.container, comp.name)
 

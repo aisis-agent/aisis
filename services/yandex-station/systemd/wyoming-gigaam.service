@@ -1,0 +1,29 @@
+[Unit]
+Description=Wyoming GigaAM v3 (onnx-asr, CPU) STT for the voice gateway
+After=network-online.target
+Wants=network-online.target
+# Never started together with the incumbent by accident: bin/asr-switch.sh starts one and stops the other.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# A CTC acoustic model has no free-running decoder, so silence and noise give an empty transcript instead of invented subtitle credits
+# (ticket #59). Loopback only: the voice gateway (AISIS_WYOMING_URI=tcp://127.0.0.1:10301) is its one client; Home Assistant keeps using
+# wyoming-whisper on :10300.
+# Temp audio on the real disk, never on the quota-limited /tmp tmpfs (see wyoming-whisper.service.d/20-disk-tmpdir.conf).
+CacheDirectory=aisis-gigaam-tmp
+CacheDirectoryMode=0700
+Environment=TMPDIR=%C/aisis-gigaam-tmp
+# The model is the pinned snapshot bin/install-wyoming-gigaam.sh downloaded; nothing is fetched at start.
+Environment=HF_HOME=%h/.local/share/aisis/models/gigaam
+Environment=HF_HUB_OFFLINE=1
+ExecStartPre=-/usr/bin/find %C/aisis-gigaam-tmp -mindepth 1 -delete
+ExecStart=%h/.local/share/aisis/wyoming-gigaam-venv/bin/python -m wyoming_faster_whisper --uri tcp://127.0.0.1:10301 --data-dir %h/.local/share/aisis/models/gigaam --download-dir %h/.local/share/aisis/models/gigaam --stt-library onnx-asr --model gigaam-v3-ctc --language ru --device cpu --local-files-only
+Restart=always
+RestartSec=5
+Nice=5
+CPUQuota=400%
+MemoryMax=4G
+
+[Install]
+WantedBy=default.target
