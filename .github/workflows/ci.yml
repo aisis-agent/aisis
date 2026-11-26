@@ -88,7 +88,7 @@ jobs:
           python3 -m intent_grammar compile --check
       - name: Home Assistant client (mDNS discovery, standard sign-in, token refresh, the dashboard Connect page)
         working-directory: services/yandex-station/code
-        run: python3 -m unittest test_ha_client test_ha_connect
+        run: python3 -m unittest test_ha_client test_ha_connect test_ha_events test_ha_autopause test_ha_autopause_api
       - name: TV pause (the players of the activated speaker's room only, through the shared Home Assistant client, fake Home Assistant)
         working-directory: services/yandex-station/code
         run: python3 -m unittest test_tvpause test_stt_tvpause
