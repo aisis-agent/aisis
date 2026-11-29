@@ -491,6 +491,9 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   next to each of them to the gateway (`POST /spotter-clip`, `spotter_clips.py`), which archives it as a clip with
   `trigger='spotter'` (the transcript is the commands spotter's, not Whisper's) linked to the text dialog nearest in
   time (one of the same station first); the feed posts it like any other utterance, captioned «распознано споттером команд».
+  A clip the gateway cut links to the voice dialog that was running when it was cut (the latest dialog that started at or before the clip and
+  had not ended; else the nearest one starting up to 5 s after it; else one that ended within the last 15 s). A websocket recycle seconds after a request opens an empty dialog of its own and
+  must not take the request's clip: the post would read «ответ не найден (диалог webSocketClose)» for an answered question.
 - **How an utterance was processed (diagnostics, session links)**: the adapter writes one record per call it answers into
   `utterance_traces` of `dialogs.sqlite3` (`utterance_trace.py`; the quasar hook's `/intent/decide` call is `via: hook`,
   the adapter's text request `via: turn`): layer (grammar / skill / calc / jev / brain / error / none; shown as «встроенный обработчик» for `skill`), the grammar's decision with

@@ -195,7 +195,7 @@ def _asks(actions_json, transcript) -> bool:
 MAX_DIALOG_S = 6 * 3600      # a dialog longer than this is not looked for: it bounds the range scan of the ts_start index
 UNLINKED = 1e9               # the price of leaving a clip with no dialog in the in-order matching: any real distance is cheaper
 # Both bounds are on ts_start itself, so the dialogs_ts index answers the range; the end of the dialog only filters what it returned.
-DIALOGS_AROUND = ("SELECT id, station, ts_start, actions FROM dialogs WHERE kind=? AND ts_start BETWEEN ? AND ? "
+DIALOGS_AROUND = ("SELECT id, station, ts_start, actions, COALESCE(ts_end, ts_start+3600) FROM dialogs WHERE kind=? AND ts_start BETWEEN ? AND ? "
                   "AND ?<=COALESCE(ts_end, ts_start+3600)+15")
 
 
@@ -262,7 +262,13 @@ def link_dialogs(db_path: str) -> int:
                 continue
             voice = _dialogs_around(conn, "voice", ts)
             if voice:
-                best = max(voice, key=lambda d: d[2])
+                # The dialog running when the clip was cut: the latest that started at or before it and had not ended. Failing that the
+                # nearest dialog to start up to 5 s AFTER the clip (its «started» line can trail the first clip), and only then one that
+                # ended within the 15 s tail. Otherwise the next dialog's lead window, overlapping the one still open, took the clip of the
+                # open one (2026-11-27 18:24, «Червоный, это какой?»), and a dialog that had just ended took the wake word of the next.
+                running = [d for d in voice if d[2] <= ts <= d[4]]
+                upcoming = [d for d in voice if d[2] > ts]
+                best = max(running, key=lambda d: d[2]) if running else min(upcoming, key=lambda d: d[2]) if upcoming else max(voice, key=lambda d: d[2])
                 # Conditional: another linker (the feed, a dashboard request) may have linked this clip since the SELECT.
                 linked += conn.execute("UPDATE voice_clips SET dialog_id=? WHERE id=? AND dialog_id IS NULL", (best[0], clip_id)).rowcount
         if dialogs:

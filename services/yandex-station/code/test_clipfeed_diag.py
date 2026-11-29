@@ -265,6 +265,62 @@ class FeedPosts(unittest.TestCase):
         self.assertEqual(self.ledger(), {})
         self.assertEqual(clipfeed.send_replay(self.db, "20261117T000000-aaaaaa"), 1)
 
+    def linked(self, clip_id):
+        conn = cliptruth.connect(self.db)
+        try:
+            return conn.execute("SELECT dialog_id FROM voice_clips WHERE id=?", (clip_id,)).fetchone()[0]
+        finally:
+            conn.close()
+
+    def test_a_clip_stays_with_the_dialog_that_answered_it_when_the_next_dialog_opens_seconds_later(self):
+        # 2026-11-27 18:24, the owner's «Червоный, это какой?»: the dialog that heard and answered it ran 8 s; the websocket recycle that
+        # opened the next (empty) dialog 4.8 s after the clip is inside the new dialog's 5 s lead window and used to take the clip.
+        base = self.now - 80
+        answer = "«Червоный» — это «красный» по-украински. Если про цвет, то это он."
+        conn = dialogstore.init_db(self.db)
+        conn.execute("INSERT INTO dialogs(id,station,kind,src,ts_start,ts_end,status,heard,answered,brain) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                     ("answering", "M00ZRW3008RAJG", "voice", "docker:x", base, base + 7.7, "serverFinished", '["Червоный, это какой?"]',
+                      '["%s"]' % answer, '[{"prompt":"Червоный, это какой?","answer":"%s","ts":%s}]' % (answer, base + 4)))
+        conn.execute("INSERT INTO dialogs(id,station,kind,src,ts_start,ts_end,status) VALUES(?,?,?,?,?,?,?)",
+                     ("recycled", "M00ZRW3008RAJG", "voice", "docker:x", base + 5.6, base + 5.6, "webSocketClose"))
+        conn.commit()
+        conn.close()
+        self.archive(base + 0.41, status="blacklist", reason="hallucination", transcript="Субтитры делал DimaTorzok", voiced_ms=300)
+        request = self.archive(base + 0.79, status="sent", reason="wake_cut:Алиса", transcript="Червоный, это какой?")
+        self.assertEqual(self.feed().tick(), 2)
+        caption = next(text for text in self.sent if "Червоный" in text)
+        self.assertIn("💬 ответ ИИ: " + answer, caption)
+        self.assertNotIn("ответ не найден", caption)
+        self.assertIn("🔗 %s/session/answering" % BASE, caption)
+        self.assertEqual(self.linked(request), "answering")
+
+    def test_a_clip_cut_before_the_first_dialog_line_still_joins_the_dialog_that_starts_next(self):
+        # «Dialog started» can trail the first clip of a dialog by a moment: with no dialog started earlier, the nearest one to start joins it.
+        base = self.now - 80
+        conn = dialogstore.init_db(self.db)
+        for dialog_id, start in (("soon", base + 3), ("later", base + 4.5)):
+            conn.execute("INSERT INTO dialogs(id,station,kind,src,ts_start,ts_end,status) VALUES(?,?,?,?,?,?,?)",
+                         (dialog_id, "M00ZRW3008RAJG", "voice", "docker:x", start, start + 2, "serverFinished"))
+        conn.commit()
+        conn.close()
+        clip = self.archive(base, status="sent", transcript="включи свет")
+        voiceclips.link_dialogs(self.db)
+        self.assertEqual(self.linked(clip), "soon")
+
+    def test_a_dialog_that_just_ended_does_not_take_the_clip_of_the_next_dialog_that_starts_after_it(self):
+        # Chained commands: the wake word of the second is archived after the first dialog ended (inside its 15 s tail) and before the
+        # second dialog's «started» line; the clip belongs to the second.
+        base = self.now - 80
+        conn = dialogstore.init_db(self.db)
+        for dialog_id, start, end in (("ended", base - 10, base - 2), ("next", base + 0.4, base + 6)):
+            conn.execute("INSERT INTO dialogs(id,station,kind,src,ts_start,ts_end,status) VALUES(?,?,?,?,?,?,?)",
+                         (dialog_id, "M00ZRW3008RAJG", "voice", "docker:x", start, end, "serverFinished"))
+        conn.commit()
+        conn.close()
+        clip = self.archive(base, status="activation", transcript="Алиса")
+        voiceclips.link_dialogs(self.db)
+        self.assertEqual(self.linked(clip), "next")
+
 
 if __name__ == "__main__":
     unittest.main()
