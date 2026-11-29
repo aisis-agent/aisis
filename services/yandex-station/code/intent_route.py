@@ -52,6 +52,7 @@ NOTHING_PLAYING = "Сейчас ничего не играет."   # a media key
 IDLE_KEYS = frozenset(("next", "previous", "pause", "resume"))   # a stop keeps its old path: the brain's «Молчу.» fits it
 TIMER_CANCEL_REMINDER_HINT = "Таймеров нет, есть напоминание. Чтобы отменить его, скажи: отмени напоминание."
 UNKNOWN_DEVICE = "refuse.unknown_device"
+DANGLING_VERB = "asr.dangling_verb"
 
 MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря")
 WEEKDAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
@@ -396,6 +397,8 @@ class IntentRouter:
                                   intent="clarify.say_again", source="grammar")
                 if decision is not None and decision.tier == "clarify":
                     self.pending[station] = (text, self.monotonic())
+                if decision is not None and decision.intent == DANGLING_VERB and route.kind == "reply" and self._guessable(None, phase, via_quasar, station):
+                    route = await self._name_what(station, key, text) or route
                 if route.kind == "none" and self._guessable(decision, phase, via_quasar, station):
                     route = await self._clarify(station, key, text, floor=clarify.ASK_AT, always=False) or route
                 elif decision is not None and decision.intent == UNKNOWN_DEVICE and route.kind == "reply" and self._guessable(None, phase, via_quasar, station):
@@ -538,6 +541,25 @@ class IntentRouter:
                 self._engine_failed = True
                 LOG.warning("clarify_engine_unavailable class=%s", type(err).__name__)
         return self.correction
+
+    async def _name_what(self, station: str, key: str | None, text: str) -> Route | None:
+        """«выключи» alone: the lamps that are on, a player that is paused, as one question (two options) or one list to pick from, instead of the
+        generic «Что именно?». Nothing runs from here: a spoken yes or a pick runs it. None: the home has nothing for that verb, the generic line stands."""
+        if self.clarify_mode != "on":
+            return None
+        options = await self.clarifier.bare_verb(text)
+        if not options:
+            return None
+        if len(options) <= 2:
+            engine = self._engine()
+            offer = None if engine is None or key is None else engine.ask(key, text, options, self.clarifier.question(options),
+                                                                      now=self.monotonic(), via_quasar=False)
+            if offer is None:
+                return None
+            utterance_trace.note(asked="clarify")
+            return Route("reply", offer.say, listen=True, intent="clarify.ask", source="correction")
+        utterance_trace.note(asked="clarify")
+        return Route("reply", self.clarifier.list_question(options), listen=True, intent="clarify.list", source="correction")
 
     async def _clarify(self, station: str, key: str | None, text: str, *, floor: float, always: bool, cooldown: bool = False,
                        intent: str = "clarify.nothing", via_quasar: bool = False) -> Route | None:

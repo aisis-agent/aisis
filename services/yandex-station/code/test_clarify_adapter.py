@@ -130,6 +130,55 @@ class UnknownDeviceTests(ClarifyCase):
         self.assertEqual(self.off_calls(), [])
 
 
+class BareVerbTests(ClarifyCase):
+    """A bare «выключи» names what is on instead of asking «Что именно?» (ticket #318); nothing runs without a spoken yes."""
+
+    def off_calls(self):
+        return [call for call in self.fake.calls() if call[0].endswith("/turn_off")]
+
+    async def test_a_bare_off_with_one_lamp_on_asks_to_switch_that_lamp_off(self):
+        adapter = await self.adapter()
+        said, listen = await self.spoken(adapter, "выключи")
+        self.assertEqual(said, "Выключить лампу в студии?")
+        self.assertTrue(listen)
+        self.assertEqual(self.off_calls(), [])                    # the question runs nothing
+        adapter.turn.assert_not_awaited()
+        await self.spoken(adapter, "да")
+        self.assertEqual(self.off_calls(), [("/api/services/light/turn_off", {"entity_id": "light.studio_lamp"})])
+
+    async def test_a_no_to_the_bare_off_runs_nothing(self):
+        adapter = await self.adapter()
+        await self.spoken(adapter, "Алиса, выключи.")
+        said, _ = await self.spoken(adapter, "нет")
+        self.assertEqual(self.off_calls(), [])
+        self.assertNotIn("повтор", said.lower())
+
+    async def test_several_lamps_on_are_named_and_the_owner_picks_one(self):
+        for name in ("light.hall", "light.kitchen", "light.bed"):
+            self.fake.states[name] = ha_fakes.entity(name, "on", friendly_name={"light.hall": "Свет в прихожей", "light.kitchen": "Свет на кухне",
+                                                                                "light.bed": "Свет в спальне"}[name])
+        adapter = await self.adapter()
+        said, listen = await self.spoken(adapter, "выключи")
+        self.assertTrue(listen)
+        self.assertTrue(said.startswith("Что выключить:"), said)
+        for named in ("лампу в студии", "прихожей", "кухне"):
+            self.assertIn(named, said)
+        self.assertEqual(self.off_calls(), [])
+
+    async def test_a_bare_on_offers_the_paused_player_and_nothing_else(self):
+        self.fake.states[TV]["state"] = "paused"
+        adapter = await self.adapter()
+        said, _ = await self.spoken(adapter, "включи")
+        self.assertEqual(said, "Продолжить телевизор?")
+
+    async def test_with_nothing_on_the_generic_question_stays(self):
+        self.fake.states["light.studio_lamp"]["state"] = "off"
+        adapter = await self.adapter()
+        said, listen = await self.spoken(adapter, "выключи")
+        self.assertEqual(said, "Что именно?")
+        self.assertTrue(listen)
+
+
 class NothingToOfferTests(ClarifyCase):
     async def test_the_brain_asking_to_repeat_becomes_what_was_heard_and_what_can_be_done(self):
         adapter = await self.adapter(brain="Повтори?")

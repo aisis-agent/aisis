@@ -46,6 +46,7 @@ MAX_HEARD_CHARS = 60
 ASK_MAX_WORDS = 6    # before the brain a longer phrase is chit-chat or a question
 GRAMMAR_EXTRA_COST = 0.3   # a heard word a pinned phrase does not hold costs this much (a device name's extra word costs 0.1)
 CATALOG_MAX_AGE_S = 5.0    # the live states are reused for this long
+BARE_VERB_SCORE = 0.8      # a lone verb names its candidates by state alone: the same for all of them
 
 # Words that carry no action: heard or in a phrase they neither confirm nor contradict it.
 _PREPOSITIONS = frozenset(("на", "в", "во", "по", "к", "с", "со", "из", "у", "о", "об", "для", "про", "за", "от", "до"))
@@ -419,6 +420,35 @@ class Clarifier:
                 continue
             picked.append(option)
         return picked
+
+    async def bare_verb(self, heard_text: str) -> list[Option]:
+        """What a lone verb («выключи», «включи») can apply to right now: lamps that are on, a player that is paused. A lamp that is off is never
+        listed for «включи» (every lamp of the home would be). Empty for anything but one word."""
+        heard = tokens(heard_text)
+        if len(heard) != 1:
+            return []
+        found: list[Option] = []
+        for entity in await self.refresh():
+            name = fold(entity.name)
+            for verb in _verbs(entity):
+                if not name or (verb is ON and entity.domain in _ON_OFF_DOMAINS):
+                    continue
+                if not any(self.words.score(heard[0], phrase.split()[0]) >= 0.9 for phrase in verb.phrases):
+                    continue
+                phrase = " ".join(verb.phrases[0].format(n=name).split())
+                call = HaCall(entity.domain, verb.service, entity.entity_id, entity.name, verb.expect, verb.done)
+                found.append(Option(phrase, " ".join(verb.ask.format(n=accusative(name)).split()), BARE_VERB_SCORE, "home", entity.entity_id,
+                                    _says(phrase, tuple(dict.fromkeys(tokens(name)))), call))
+        return found
+
+    @staticmethod
+    def list_question(options: Sequence[Option]) -> str:
+        """«Что выключить: лампу в студии, свет на кухне или свет в спальне?» for more options than a choice holds (three named, then «или другое»)."""
+        verb = options[0].ask.partition(" ")[0]
+        named = [option.ask.partition(" ")[2] for option in options[:3]]
+        if len(options) > 3:
+            return f"Что {verb}: {', '.join(named)} или другое?"
+        return f"Что {verb}: {_or_list(named)}?"
 
     # -- wording ---------------------------------------------------------------
     @staticmethod
