@@ -305,9 +305,13 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   and hands the Endpoint (VAD, recognizer) only what follows it. The cut audio becomes a clip with `status='activation'`,
   `reason='wake_window'` and no transcript (it was never recognised); the stream's final, if nothing else is said, is the
   empty one with `rejected: wake_word`. The end of the history is only known while the burst holds nothing but the history: a
-  lead of more than 2.45 s ahead of the clock (the longest history measured is 2.43 s) has live speech inside it (the station
+  lead of more than 2.5 s ahead of the clock has live speech inside it (the station
   opened its socket late, ticket 156: 3.65 s arrived within 0.18 s and the window sat on the request's first word), so such a
-  stream is never cut (`skipped=burst`). When the name cannot be told from the request (no pause behind it, speech running
+  stream is never cut (`skipped=burst`). The ceiling was 2.45 s (the longest history then measured, 2.43 s) until 2026-11-29, when the
+  journal held 34 activation streams of 242 with a measured lead of 2451-2470 ms and a whole-session lead of 2.42-2.49 s — a slightly
+  larger station buffer, not a late socket — whose name stayed in the audio (UB-293: «Алиса, стоп» read as «Кондиционер 1 со 100.»,
+  «Слава!», «Полиция, стоп!» in one evening); the one late socket of the same journal measured 3.48 s and stays out. When the
+  name cannot be told from the request (no pause behind it, speech running
   through the whole window, a quiet history, a
   stream that ends before the decision) nothing is cut and the text-level strip
   below is the fallback (`stt_wake_window skipped=<reason>` in the gateway log, followed by the numbers the decision saw: the
@@ -316,7 +320,7 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   A name the window left in the audio is still taken by its place (ticket 274, owner clip tg#31613: «Алиса» posted apart from the
   request, Whisper wrote «Редактор субтитров»): the speaker pauses behind the name for longer than the Endpoint's 800 ms (1.2-1.8 s
   in the stored sessions), so the VAD makes the name an utterance of its own. Everything inside the history is older than the
-  spotter trigger, so an utterance of a stream with a measured history (1.5-2.45 s) that the window did not cut, with at most 600 ms of
+  spotter trigger, so an utterance of a stream with a measured history (1.5-2.5 s) that the window did not cut, with at most 600 ms of
   speech and whose last voiced frame lies 60-700 ms in front of the history's end (24 real names: 92-612 ms) is the name
   (`wake_window.name_by_position`): archived `status='activation'`, `reason='wake_position'`, never recognised, never a post,
   and its length and audio go to the request that follows as a cut name's do (journal line `stt_wake_position`). Nothing is taken
@@ -630,7 +634,9 @@ percentages are the share of probability mass among the listed readings, never a
 never read aloud.
 
 - **Off by default.** With `AISIS_HYP_ENABLED` unset nothing changes: no worker, no client session, no extra call, the same final.
-- **Same audio.** The recogniser gets the very PCM that goes to Whisper (the level-lifted copy), started at the same moment.
+- **Same audio.** The recogniser gets the very PCM that goes to Whisper (the level-lifted copy), decimated to its 16 kHz — the live
+  streams are 48 kHz (`stt_init rate=48000`) and until 2026-11-29 the worker's 16 kHz-only check silently skipped every live
+  utterance, so all stored `clip_hypotheses` rows were spotter uploads (UB-293) — started at the same moment.
 - **When the final waits.** Only a phrase of at most 8 words holding a word of a confusable set («включи», «выключи», «громче», …)
   waits for the opinion, at most `AISIS_HYP_WAIT_MS` beyond Whisper. Everything else sends the final at once; its opinion is
   recorded when it arrives. The Wyoming transcript itself is never changed.
