@@ -103,10 +103,11 @@ decision is therefore logged for every real turn (below) and each class is a sep
 
 **Post-ASR corrector back-test (Qwen vs the logged Haiku decisions on the 55 logged phrases, same prompt and guards, 2 runs):** Qwen reproduces
 Haiku's decision (act / confirm / ignore and the corrected words) on 48 of 55 (87%); on the 15 labelled examples inside the prompt, 14 of 15
-(gpt-oss-120b: 11 of 15 and 46 of 55). The 7 differences are 4 phrases Qwen repairs and Haiku ignored (the repairs read right: «Ставьте их на
-паузу» becomes «поставь на паузу»), 2 confirm-band phrases Qwen ignores, and 1 where Haiku acted and Qwen did not. Latency: p50 257 / p95 305 ms
+(gpt-oss-120b: 11 of 15 and 46 of 55). The 7 differences are 4 phrases Qwen repairs and Haiku ignored (the repairs read right: a dropped device
+word restored from the room catalog, as in the synthetic «поставь на паузу» becoming «поставь гирлянду на паузу»; no logged text is quoted here),
+2 confirm-band phrases Qwen ignores, and 1 where Haiku acted and Qwen did not. Latency: p50 257 / p95 305 ms
 against 992 / 4871 ms for Haiku. Not switched on live (it would act on a changed set of phrases and has no shadow mode); `AISIS_ASR_CORRECT_PROVIDER=cerebras`
-is a one-line switch.
+is a one-line switch, with one side effect: the corrector's connection then serves the fast model, so the /laya Haiku tier is off (README, settings table).
 
 ## 4. What changed
 

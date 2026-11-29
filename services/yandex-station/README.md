@@ -835,10 +835,10 @@ any doubt: the strong brain answers as without this tier).
 |---|---|---|
 | `AISIS_FAST_TIER` | `off` | `off`: nothing. `shadow`: decide **concurrently** with the brain call, log, never change or delay a reply. `on`: act for the classes of `AISIS_FAST_ACT`; with none named it is `shadow`. |
 | `CEREBRAS_KEY` | unset | Provider key (also `CEREBRAS_API_KEY`). Without it the tier is not used whatever the mode says. Never logged. Kept in `~/.config/aisis/fast-tier.env` (`0600`, drop-in `systemd/aisis-station-adapter.service.d/fast-tier.conf`). |
-| `AISIS_FAST_ACT` | none | Comma list of the classes that may act in `on`: `garbled` and `command` (the clarifier's line, once a minute per station, like Jev's), `banter` (the validated model reply; not within 2 minutes of a strong-brain answer to the same station, not as a short answer to a brain question). |
+| `AISIS_FAST_ACT` | none | Comma list of the classes that may act in `on`: `garbled` and `command` (the clarifier's line, once a minute per station, like Jev's), `banter` (the validated model reply). None of them acts within 2 minutes of a strong-brain answer to the same station or as a short answer to a brain question; such a turn does not wait for the model. |
 | `AISIS_FAST_MODEL`, `AISIS_FAST_EFFORT`, `AISIS_FAST_URL`, `AISIS_FAST_TIMEOUT` | `qwen-3.8-27b`, `none` (`low` for gpt-oss), Cerebras, 0.8 s | Model, reasoning effort, endpoint, per-call budget (can only be lowered). |
 | `AISIS_FAST_SHADOW_DB` | `~/.local/state/aisis/fast-shadow.sqlite3` | Private file: the phrase, the model's candidate and the strong brain's reply per decision, for the owner to label. Never the dialog store, the brain history or the dashboard. |
-| `AISIS_ASR_CORRECT_PROVIDER` | `claude` | `cerebras`: the post-ASR corrector (`asr_correct.py`) uses the same key and `AISIS_FAST_MODEL` instead of Claude Haiku (~0.26 s p50 against ~1.0 s; back-test in the latency document). |
+| `AISIS_ASR_CORRECT_PROVIDER` | `claude` | `cerebras`: the post-ASR corrector (`asr_correct.py`) uses the same key and `AISIS_FAST_MODEL` instead of Claude Haiku (~0.26 s p50 against ~1.0 s; back-test in the latency document). **Side effect:** the corrector's connection then serves the fast model, so the /laya Haiku tier (`AISIS_LAYA_FALLBACK=haiku`) reports `missing_config:asr_correct_provider_is_cerebras` and stays off. |
 
 Safety is layered and fails closed: an emergency phrase never reaches the model; a phrase with a fact, advice or action word never gets a fast
 reply, whatever the model says (`fast_tier.denied`); the reply must be short, without digits, Latin script or a claim of an action
@@ -847,11 +847,18 @@ phrase and the key never reach a log line (`fast_tier ... turn=<10-hex hash>`). 
 model, the breaker and the counters; the trace of a turn carries `fast {mode, kind, reason, ms, acted}`.
 
 Privacy: only the final transcript of a turn that is about to go to the brain anyway is sent to Cerebras (no audio, no station or speaker identity,
-no history); the same text already goes to Anthropic. Phrases and candidates are kept only in `fast-shadow.sqlite3` on the host.
+no history); the same text already goes to Anthropic. Phrases and candidates are kept only in `fast-shadow.sqlite3` on the host (directory `0700`, file `0600`).
+With `AISIS_ASR_CORRECT_PROVIDER=cerebras` the corrector's call also carries the home's device and room catalog and every phrase it corrects, grammar-handled ones included.
 
 Rollout: `off` → `shadow` → `on` with `AISIS_FAST_ACT=garbled,command` → add `banter`. Promote a class only when `fast-shadow.sqlite3` shows no
-wrong decision for it over real traffic (for `garbled` and `command`: rows of that `kind` whose `brain_unheard` is 0 are the ones to read, the brain
-answered them).
+wrong decision for it over real traffic. Columns: `mode` (`shadow`/`on`), `acted` (1: the fast tier spoke, the brain was not asked), `gated` (1: the code would not let the tier act on this
+turn: a follow-up within 2 minutes of a brain answer or a short answer to a brain question; such a row says nothing about the model), `brain_reply`
+and `brain_unheard` (NULL when the brain never answered: the fast tier acted, the brain failed, the turn was cancelled or 120 s passed; `1` when it
+gave up). For `garbled` and `command` read the rows of that `kind` that the brain answered and the tier could have acted on:
+`brain_reply IS NOT NULL AND brain_unheard = 0 AND COALESCE(acted, 0) = 0 AND COALESCE(gated, 0) = 0`; those are the turns where the fast tier
+would have been wrong (a clarifier-cooldown suppression is not marked and counts as one). Rows written before `acted`/`mode`/`gated` existed get
+them added as NULL: the query above keeps them (they were never gated, but may include follow-ups). Directory `0700` and file `0600` are applied
+to an existing directory and file too, once per process.
 Rollback: `AISIS_FAST_TIER=off`, restart `aisis-station-adapter`.
 
 Separately of the tier, `/v1/audio/speech` keeps the last 64 encoded lines of at most 200 characters in memory, so a repeated fixed reply

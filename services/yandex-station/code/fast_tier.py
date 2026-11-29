@@ -18,12 +18,14 @@ candidate texts go to a private SQLite file, never to the dialog store. `on` act
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
+import os
 import re
 import sqlite3
+import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal
 
 import jev
@@ -49,7 +51,7 @@ SYSTEM = """Ты Брачо, голосовой собеседник на дом
 Если распознанная фраза — просьба что-то включить, выключить, поставить, переключить, остановить или сделать с устройством, светом, кондиционером, телевизором, музыкой или плеером (даже обрывочная), ответь ровно одним токеном COMMAND. Вопрос и болтовня не команда.
 Правила:
 1. Ты не знаешь фактов о мире: новости, цены, курсы, время и дату, людей, места, события, определения. Проверяемый или меняющийся ответ: ESCALATE.
-2. Сомневаешься, о чём речь, или фраза похожа на команду: ESCALATE.
+2. Сомневаешься, о чём речь: ESCALATE (просьба из строки про COMMAND сюда не относится: она COMMAND).
 3. Не давай советов (здоровье, деньги, право, отношения, безопасность), не объясняй, не сравнивай, не пиши тексты, не решай задачи: ESCALATE.
 4. Ты ничего не включаешь, не ищешь, не запоминаешь и не проверяешь; не обещай этого.
 5. Ответ: одно-два коротких предложения по-русски, без списков, без цифр, без разметки.
@@ -57,21 +59,28 @@ SYSTEM = """Ты Брачо, голосовой собеседник на дом
 
 # A phrase with any of these words is a fact, an action, advice or a lookup: never a fast reply (the model's say does not matter).
 # Word prefixes after lower-casing and ё→е; «как» only opens the small-talk phrases of BANTER_HOW.
-_DENY_PREFIXES = (
-    "кто", "что", "когда", "почему", "зачем", "сколько", "где", "куда", "откуда", "какой", "какая", "какое", "какие", "каком", "какого",
-    "чей", "чем", "чего", "чему", "найд", "поищ", "ищи", "новост", "курс", "цен", "счет", "погод", "температур", "врем", "час", "дат",
+_QUESTION_PREFIXES = ("кто", "что", "когда", "почему", "зачем", "сколько", "где", "куда", "откуда", "какой", "какая", "какое", "какие", "каком",
+                      "какого", "какую", "каким", "каких", "какому", "кого", "кому", "кем", "чей", "чья", "чье", "чьи", "чем", "чего", "чему")
+# What a command is about. One list for two gates: a phrase the model calls a command must name one of these, and a phrase with one of
+# these never gets a banter reply (the model alone does not decide to skip the brain or to claim an action).
+_COMMAND_STEMS = ("включ", "выключ", "отключ", "постав", "останов", "запуст", "пауз", "продолж", "воспроизв", "громк", "тише", "громче", "погромч", "потиш",
+                  "трек", "музык", "песн", "свет", "ламп", "люстр", "кондей", "кондиц", "телевиз", "гирлянд", "ночник", "розетк", "плеер",
+                  "колонк", "статус", "предыдущ", "следующ", "дальше", "назад", "переключ", "сделай", "прибав", "убав", "яркост", "температур")
+_DENY_PREFIXES = _QUESTION_PREFIXES + _COMMAND_STEMS + (
+    "найд", "поищ", "ищи", "новост", "курс", "цен", "счет", "погод", "врем", "час", "дат",
     "рецепт", "совет", "посовет", "помог", "помощ", "объясн", "перевед", "перевод", "напиш", "посчита", "вычисл", "реши",
-    "включ", "выключ", "отключ", "постав", "останов", "запуст", "запуск", "пауз", "продолж", "громк", "тише", "громче", "музык", "песн",
-    "свет", "лампа", "люстр", "кондиц", "телевиз", "таймер", "будильник", "напомн", "запомн", "позвон", "набер", "закаж", "купи",
-    "открой", "закро", "сдела", "покаж",
+    "таймер", "будильник", "напомн", "запомн", "позвон", "набер", "закаж", "купи",
+    "открой", "закро", "сдела", "запуск", "покаж", "погас", "гаси", "разбуд", "запиш",
 )
 _DENY_PHRASES = ("расскажи про", "расскажи о ")
 _BANTER_HOW = re.compile(r"(?:(?:привет|здравствуй|ну|эй) )?(?:как(?: тебе| у тебя| твои)? дела|как ты|как тебя зовут|как настроение|как жизнь|как поживаешь|как сам|как оно)(?: сегодня| вообще| у тебя)?")
 _TOKEN = re.compile(r"[0-9a-zа-я]+")
 # A reply that claims to have done or to do something: the speaker's only actor is the deterministic layer (spec 140).
 _ACTION_CLAIM = re.compile(
-    r"\b(?:включ|выключ|постав|запуст|добав|запомн|отправ|позвон|заказ|сделал|сделаю|найд|нашел|нашла|ищу|провер|напомн|останов|открыл|закрыл|"
-    r"купил|куплю|записал|запишу|отмен)\w*", re.I)
+    r"\b(?:включ|выключ|отключ|постав|ставл|запуст|запуска|добав|запомн|отправ|позвон|заказ|сделал|сделан|сделаю|найд|нашел|нашла|ищу|провер|напомн|останов|"
+    r"открыл|открою|закрыл|закрою|купил|куплю|записал|запиш|отмен|разбуд|разбуж|погас|погаш|гашу|гасит|убав|убира|прибав|переключ|"
+    r"готов|выполн|делаю|выруб|вруб|зажгу|зажига|уменьш|увелич|выставл)\w*", re.I)
+
 _LATIN = re.compile(r"[A-Za-z]")
 _URL = re.compile(r"https?://|www\.|\.(?:com|ru|org|net)\b", re.I)
 _SENTENCE_END = re.compile(r"[.!?…]+(?:\s|$)")
@@ -106,17 +115,17 @@ def denied(text: str) -> bool:
     return any(token == "как" or token.startswith(_DENY_PREFIXES) for token in words(text)) or any(phrase in lowered for phrase in _DENY_PHRASES)
 
 
-# A phrase the model calls a command must name something a command is about; the model alone does not decide to skip the brain.
-_COMMAND_STEMS = ("включ", "выключ", "отключ", "постав", "останов", "запуст", "пауз", "продолж", "воспроизв", "громк", "тише", "громче",
-                  "трек", "музык", "песн", "свет", "ламп", "люстр", "кондей", "кондиц", "телевиз", "гирлянд", "ночник", "розетк", "плеер",
-                  "колонк", "статус", "предыдущ", "следующ", "дальше", "назад", "переключ", "сделай", "прибав", "убав", "яркост", "температур")
 _ACKS = frozenset({"да", "нет", "ага", "угу", "ладно", "хорошо", "ок", "окей", "не", "надо", "отмена", "отмени", "стоп", "хватит", "ну", "давай", "конечно"})
-_FACT_STEMS = ("новост", "курс", "цен", "погод", "расскаж", "кто", "что", "когда", "почему", "зачем", "сколько")   # a mixed phrase is the brain's
+_FACT_STEMS = _QUESTION_PREFIXES + ("новост", "курс", "цен", "погод", "расскаж")   # a mixed phrase is the brain's
+
+
+def has_fact_word(text: str) -> bool:
+    return any(token == "как" or token.startswith(_FACT_STEMS) for token in words(text))
 
 
 def commandlike(text: str) -> bool:
     tokens = words(text)
-    return any(token.startswith(_COMMAND_STEMS) for token in tokens) and not any(token.startswith(_FACT_STEMS) for token in tokens)
+    return any(token.startswith(_COMMAND_STEMS) for token in tokens) and not has_fact_word(text)
 
 
 def validate_reply(reply: str) -> str | None:
@@ -212,6 +221,8 @@ class FastTier:
         if token == "GARBLED":
             if set(words(text)) <= _ACKS:
                 return done("escalate", "ack", candidate=token)   # «да», «нет», «отмена»: an answer to something, not noise
+            if has_fact_word(text):
+                return done("escalate", "garbled_fact", candidate=token)   # a coherent question the model mislabelled is the brain's
             return done("garbled", "model", candidate=token)
         if token == "COMMAND":
             if not commandlike(text):
@@ -271,24 +282,80 @@ def from_env(env: dict[str, str], session: Any) -> FastTier | None:
 # ── the private shadow log: candidate texts next to what the strong brain said, for the owner to label ──────────────────────────
 
 SHADOW_SCHEMA = ("CREATE TABLE IF NOT EXISTS fast_shadow(id INTEGER PRIMARY KEY, ts REAL NOT NULL, turn TEXT NOT NULL, text TEXT NOT NULL, "
-                 "kind TEXT NOT NULL, reason TEXT NOT NULL, candidate TEXT, ms INTEGER, model TEXT, brain_reply TEXT, brain_unheard INTEGER)",)
+                 "kind TEXT NOT NULL, reason TEXT NOT NULL, candidate TEXT, ms INTEGER, model TEXT, brain_reply TEXT, brain_unheard INTEGER, "
+                 "acted INTEGER, mode TEXT, gated INTEGER)",)
+SHADOW_COLUMNS = (("acted", "INTEGER"), ("mode", "TEXT"), ("gated", "INTEGER"))   # added to a file created before they existed
+_prepare_lock = threading.Lock()
+_prepared: set[str] = set()
 
 
-def log_shadow(db_path: str, text: str, decision: Decision, model: str, brain_reply: str | None, brain_unheard: bool) -> None:
-    """One row per shadow decision. Own file (never `dialogs`, `heard`, the brain's history or the dashboard): the candidate text is not
-    something the speaker said."""
+def _make_private(path: Path, mode: int) -> None:
+    """chmod only when the mode is wider; an error (not ours, read-only) never fails the turn."""
     try:
+        if os.stat(path).st_mode & 0o077 & ~mode:
+            os.chmod(path, mode)
+    except OSError as error:
+        LOG.warning("fast_shadow_chmod_failed class=%s", type(error).__name__)
+
+
+def _is_prepared(db_path: str) -> bool:
+    """Prepared in this process and still there with a private mode (the file may have been replaced or widened since)."""
+    try:
+        return db_path in _prepared and not os.stat(db_path).st_mode & 0o077
+    except OSError:
+        return False
+
+
+def _prepare_shadow(db_path: str) -> None:
+    """Directory 0700 when created here, file 0600 (an existing wider file is narrowed), schema and column upgrade: once per process and file (again if the file vanished or widened), under a lock
+    (two threads must not both ALTER, nor open/close a database another thread holds locked)."""
+    path = Path(db_path)
+    made = not path.parent.exists()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if made:   # a directory that was already there (a shared state dir, an owner's choice) keeps its mode
+        _make_private(path.parent, 0o700)
+    try:
+        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    except FileExistsError:
+        pass
+    _make_private(path, 0o600)
+    conn = sqlite3.connect(db_path, timeout=5)
+    try:
+        for statement in SHADOW_SCHEMA:
+            conn.execute(statement)
+        have = {row[1] for row in conn.execute("PRAGMA table_info(fast_shadow)")}
+        for column, kind in SHADOW_COLUMNS:
+            if column not in have:
+                try:
+                    conn.execute(f"ALTER TABLE fast_shadow ADD COLUMN {column} {kind}")
+                except sqlite3.OperationalError as error:
+                    if "duplicate column" not in str(error):   # another process upgraded the file first
+                        raise
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def log_shadow(db_path: str, text: str, decision: Decision, model: str, brain_reply: str | None, *, brain_unheard: bool | None,
+               acted: bool, mode: str, gated: bool) -> None:
+    """One row per shadow decision. Own file (never `dialogs`, `heard`, the brain's history or the dashboard): the candidate text is not
+    something the speaker said. `brain_reply` and `brain_unheard` are NULL when the brain never answered (the fast tier acted, the turn
+    failed or was cancelled); `acted` says whether the fast tier spoke; `gated` that the code would not have let it act on this turn
+    (a follow-up within STICKY_S of a brain answer, or an answer to the brain's question). Directory 0700, file 0600."""
+    try:
+        with _prepare_lock:
+            if not _is_prepared(db_path):
+                _prepare_shadow(db_path)
+                _prepared.add(db_path)
         conn = sqlite3.connect(db_path, timeout=5)
         try:
-            for statement in SHADOW_SCHEMA:
-                conn.execute(statement)
-            conn.execute("INSERT INTO fast_shadow(ts,turn,text,kind,reason,candidate,ms,model,brain_reply,brain_unheard) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            conn.execute("INSERT INTO fast_shadow(ts,turn,text,kind,reason,candidate,ms,model,brain_reply,brain_unheard,acted,mode,gated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                          (time.time(), jev.turn_hash(text), text, decision.kind, decision.reason, decision.candidate, decision.ms, model,
-                          brain_reply, int(brain_unheard)))
+                          brain_reply, None if brain_unheard is None else int(brain_unheard), int(acted), mode, int(gated)))
             conn.commit()
         finally:
             conn.close()
-    except sqlite3.Error as error:
+    except (sqlite3.Error, OSError) as error:
         LOG.warning("fast_shadow_log_failed class=%s", type(error).__name__)
 
 
@@ -301,20 +368,24 @@ def describe(decision: Decision, turn: str, model: str, mode: str) -> str:
 
 @dataclass(frozen=True)
 class Credential:
-    secret: str
+    secret: str = field(repr=False)   # the key never reaches a repr, a traceback or a log line
     fingerprint: str
+
+
+class Failover(Exception):
+    """What `asr_correct.Corrector` reads: a code and how long the key rests."""
+
+    def __init__(self, code: str, cooldown_seconds: float):
+        super().__init__(code)
+        self.cooldown_seconds = cooldown_seconds
 
 
 def corrector_post(session: Any, url: str, effort: str) -> Callable[[Credential, dict[str, Any], float], Awaitable[str]]:
     """`post(credential, anthropic_body, timeout) -> reply text` for `asr_correct.Corrector`: the Anthropic-shaped request it builds
     (system blocks, one user message, `model` from asr.json) becomes one OpenAI-shaped chat completion on the fast provider.
-    A non-200 raises with a cooldown the corrector understands; a timeout propagates as such (not the key's fault)."""
+    A non-200 raises `Failover` with a cooldown the corrector understands (the status decides, whatever the body is); a timeout
+    propagates as such (not the key's fault)."""
     import aiohttp
-
-    class Failover(Exception):
-        def __init__(self, code: str, cooldown_seconds: float):
-            super().__init__(code)
-            self.cooldown_seconds = cooldown_seconds
 
     async def post(credential: Credential, body: dict[str, Any], timeout: float) -> str:
         system = "\n".join(block.get("text", "") for block in body.get("system", []) if isinstance(block, dict))
@@ -323,8 +394,13 @@ def corrector_post(session: Any, url: str, effort: str) -> Callable[[Credential,
         try:
             async with session.post(url, headers={"Authorization": f"Bearer {credential.secret}", "Content-Type": "application/json"},
                                     json=request, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=timeout)) as response:
-                data = await response.json(content_type=None)
                 status = response.status
+                try:
+                    data = await response.json(content_type=None)
+                except ValueError:   # an HTML or plain-text error page from an edge: the status below still decides
+                    data = None
+        except asyncio.TimeoutError:   # aiohttp's ServerTimeoutError is also a ClientError: a slow call is not the key's fault
+            raise
         except aiohttp.ClientError:
             raise Failover("transport_unavailable", 30) from None
         if status in (401, 403):

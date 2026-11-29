@@ -777,14 +777,15 @@ class Adapter:
                 reply = await self.turn(station, text)
                 from_brain = True
                 brain_raw = reply
-                self.fast_strong_at[station] = time.monotonic()
                 layer = "brain"
                 if reply_guard.is_unheard(reply):   # the brain gave up («Повтори?»): the likeliest actions, or what was heard and what can be asked for
                     route = await self.intents.unheard(station, text) if self._clarifies() else None
                     reply, listen = (route.text, route.listen) if route is not None else (correction.plain_describe(text, False), False)
                     from_brain = False
-                elif listen is False and reply.rstrip().endswith("?"):
-                    trace.note(asked="brain")
+                else:
+                    self.fast_strong_at[station] = time.monotonic()   # a brain that gave up left no context for a follow-up to need
+                    if listen is False and reply.rstrip().endswith("?"):
+                        trace.note(asked="brain")
         except asyncio.CancelledError:
             self._fast_brain_done(fast_brain, None)
             if trace is not None:
@@ -881,16 +882,25 @@ class Adapter:
         except Exception as err:
             LOG.warning("jev_shadow_failed class=%s", type(err).__name__)
 
+    def _fast_may_act(self, station: str) -> bool:
+        """Known before the model is asked: a short answer to the brain's own question, or any follow-up within STICKY_S of a strong-brain
+        answer, needs the brain's context (whatever class the model names), so the turn does not wait for a decision it could not use."""
+        if self.intents is not None and self.intents.asked_a_question(station):
+            return False
+        return time.monotonic() - self.fast_strong_at.get(station, -fast_tier.STICKY_S) >= fast_tier.STICKY_S
+
     async def _fast_reply(self, station: str, text: str) -> tuple[intent_route.Route | None, asyncio.Future | None]:
         """What the fast tier lets the speaker say instead of waiting ~1.7 s for the strong brain, and the future the turn resolves with the
-        brain's reply (the shadow log joins candidate and brain text on it). `shadow` (and `on` with no class switched on) decides
-        concurrently with the brain call and never changes or delays a reply; `on` waits for the decision (<= 0.8 s) and acts for the
-        classes of AISIS_FAST_ACT. Fail-open: any error sends the turn to the brain."""
+        brain's reply (the shadow log joins candidate and brain text on it). `shadow` (and `on` with no class switched on, or a turn where
+        no class may act) decides concurrently with the brain call and never changes or delays a reply; `on` waits for the decision
+        (<= 0.8 s) and acts for the classes of AISIS_FAST_ACT. Fail-open: any error sends the turn to the brain."""
         if self.fast is None:
             return None, None
         brain_done: asyncio.Future = asyncio.get_running_loop().create_future()
-        if not self.fast_settings.acts:
-            self._fast_spawn(self._fast_shadow(text, brain_done))
+        mode = "on" if self.fast_settings.acts else "shadow"
+        gated = not self._fast_may_act(station)
+        if not self.fast_settings.acts or gated:
+            self._fast_spawn(self._fast_shadow(text, mode, gated, brain_done))
             return None, brain_done
         try:
             with utterance_trace.stage("fast"):
@@ -900,22 +910,19 @@ class Adapter:
             LOG.warning("fast_route_failed class=%s", type(err).__name__)
             utterance_trace.error("fast: " + type(err).__name__)
             return None, None
+        self._fast_trace(decision, mode, route is not None)   # here, not from the spawned task: the trace may be stored before that runs
         if route is not None:
             self._fast_brain_done(brain_done, None)
-        self._fast_spawn(self._fast_record(text, decision, route is not None, brain_done))
+        self._fast_spawn(self._fast_record(text, decision, mode, route is not None, gated, brain_done))
         return route, brain_done
 
     async def _fast_action(self, station: str, text: str, decision: fast_tier.Decision) -> intent_route.Route | None:
         if decision.kind not in self.fast_settings.act:
             return None
-        if self.intents is not None and self.intents.asked_a_question(station):
-            return None   # a short answer to the brain's own question is the brain's to continue
         if decision.kind in ("garbled", "command"):   # no tools behind the brain: both end in what the clarifier says after the brain gave up, 1.8 s sooner
             if not self._clarifies():
                 return None
             return await self.intents.unheard(station, text, cooldown=True, intent="fast." + decision.kind)   # what was heard and the likeliest actions; one line a minute, then the brain
-        if time.monotonic() - self.fast_strong_at.get(station, -fast_tier.STICKY_S) < fast_tier.STICKY_S:
-            return None   # a follow-up of a strong-brain exchange needs the brain's context
         return intent_route.Route("reply", decision.reply, intent="fast.banter", source="fast")
 
     def _fast_spawn(self, coro) -> None:
@@ -928,25 +935,28 @@ class Adapter:
         if future is not None and not future.done():
             future.set_result(brain_reply)
 
-    async def _fast_shadow(self, text: str, brain_done: asyncio.Future) -> None:
+    @staticmethod
+    def _fast_trace(decision: fast_tier.Decision, mode: str, acted: bool) -> None:
+        utterance_trace.note(fast={"mode": mode, "kind": decision.kind, "reason": decision.reason, "ms": decision.ms, "acted": acted})
+
+    async def _fast_shadow(self, text: str, mode: str, gated: bool, brain_done: asyncio.Future) -> None:
         try:
             decision = await self.fast.decide(text)
         except Exception as err:
             LOG.warning("fast_shadow_failed class=%s", type(err).__name__)
             return
-        await self._fast_record(text, decision, False, brain_done)
+        self._fast_trace(decision, mode, False)
+        await self._fast_record(text, decision, mode, False, gated, brain_done)
 
-    async def _fast_record(self, text: str, decision: fast_tier.Decision, acted: bool, brain_done: asyncio.Future) -> None:
-        """The decision to the log line (turn hash, never the text), the trace and, once the turn is final, the private shadow file."""
-        mode = "on" if self.fast_settings.acts else "shadow"
+    async def _fast_record(self, text: str, decision: fast_tier.Decision, mode: str, acted: bool, gated: bool, brain_done: asyncio.Future) -> None:
+        """The decision to the log line (turn hash, never the text) and, once the turn is final, the private shadow file."""
         LOG.info("fast_tier %s acted=%s", fast_tier.describe(decision, jev.turn_hash(text), self.fast.model, mode), acted)
-        utterance_trace.note(fast={"mode": mode, "kind": decision.kind, "reason": decision.reason, "ms": decision.ms, "acted": acted})
         try:
             brain_reply = await asyncio.wait_for(asyncio.shield(brain_done), 120)
         except asyncio.TimeoutError:
             brain_reply = None
         await asyncio.to_thread(fast_tier.log_shadow, self.fast_shadow_db, text, decision, self.fast.model, brain_reply,
-                                brain_reply is not None and reply_guard.is_unheard(brain_reply))
+                                brain_unheard=None if brain_reply is None else reply_guard.is_unheard(brain_reply), acted=acted, mode=mode, gated=gated)
 
     async def processor(self, request):
         self.authorize(request)

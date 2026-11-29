@@ -2,6 +2,7 @@
 strong-brain exchange or a brain question stays with the brain, any failure costs nothing."""
 import asyncio
 import sqlite3
+import time
 import tempfile
 import unittest
 from unittest.mock import AsyncMock
@@ -99,6 +100,7 @@ class AdapterFastTests(unittest.IsolatedAsyncioTestCase):
         adapter = await self.adapter(mode="on", act="", post=Scripted(["Привет!"]))
         self.assertEqual(await self.spoken(adapter, BANTER_PHRASE), "ответ мозга")
         self.assertFalse(adapter.fast_settings.acts)
+        self.assertEqual(sqlite3.connect(self.shadow_db).execute("SELECT mode FROM fast_shadow").fetchall(), [("shadow",)])   # the label is what the tier did
 
     async def test_a_garbled_phrase_gets_the_clarifier_and_the_brain_is_not_called(self):
         adapter = await self.adapter(post=Scripted(["GARBLED"]))
@@ -127,8 +129,8 @@ class AdapterFastTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_command_nobody_implements_gets_the_clarifier_and_the_brain_is_not_called(self):
         adapter = await self.adapter(act="command", post=Scripted(["COMMAND"]))
-        sent = await self.sent(adapter, "ставьте их на паузу")
-        self.assertTrue(sent["text"].startswith("Прозвучало «ставьте их на паузу»"))
+        sent = await self.sent(adapter, "ставьте гирлянды на паузу")
+        self.assertTrue(sent["text"].startswith("Прозвучало «ставьте гирлянды на паузу»"))
         adapter.turn.assert_not_awaited()
         self.assertEqual(self.rows()[0][1], "command")
 
@@ -139,9 +141,9 @@ class AdapterFastTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_after_a_strong_brain_answer_banter_stays_with_the_brain_for_two_minutes(self):
         adapter = await self.adapter(post=Scripted(["Привет!"]))
-        adapter.fast_strong_at["st1"] = __import__("time").monotonic() - 30
+        adapter.fast_strong_at["st1"] = time.monotonic() - 30
         self.assertEqual(await self.spoken(adapter, BANTER_PHRASE), "ответ мозга")
-        adapter.fast_strong_at["st1"] = __import__("time").monotonic() - fast_tier.STICKY_S - 1
+        adapter.fast_strong_at["st1"] = time.monotonic() - fast_tier.STICKY_S - 1
         self.assertEqual(await self.spoken(adapter, BANTER_PHRASE), "Привет!")
 
     async def test_a_brain_answer_starts_the_sticky_window(self):
@@ -154,6 +156,71 @@ class AdapterFastTests(unittest.IsolatedAsyncioTestCase):
         adapter = await self.adapter(post=Scripted(["GARBLED"]))
         adapter.intents.brain_asked["st1"] = adapter.intents.monotonic()
         self.assertEqual(await self.spoken(adapter, "про собак"), "ответ мозга")
+
+    async def test_a_follow_up_within_two_minutes_of_a_brain_answer_stays_with_the_brain_whatever_class_the_model_names(self):
+        for token in ("GARBLED", "COMMAND"):
+            with self.subTest(token):
+                adapter = await self.adapter(act="garbled,command,banter", post=Scripted([token]))
+                adapter.fast_strong_at["st1"] = time.monotonic() - 30
+                phrase = "ну а дальше" if token == "COMMAND" else GARBLED_PHRASE
+                self.assertEqual(await self.spoken(adapter, phrase), "ответ мозга")
+                adapter.turn.assert_awaited_once()
+                adapter.fast_strong_at["st1"] = time.monotonic() - fast_tier.STICKY_S - 1
+                self.assertNotEqual(await self.spoken(adapter, phrase), "ответ мозга")
+
+    async def test_a_brain_that_gave_up_does_not_start_the_sticky_window(self):
+        adapter = await self.adapter(post=Scripted(["ESCALATE"]))
+        adapter.turn.return_value = "Повтори?"
+        await self.spoken(adapter, "расскажи шутку")
+        self.assertNotIn("st1", adapter.fast_strong_at)
+
+    async def test_on_does_not_wait_for_the_model_on_a_turn_no_class_may_act(self):
+        for setup in ("question", "sticky"):
+            with self.subTest(setup):
+                adapter = await self.adapter(post=Scripted(["Привет!"], delay=5.0))
+                adapter.fast.timeout = 10
+                if setup == "question":
+                    adapter.intents.brain_asked["st1"] = adapter.intents.monotonic()
+                else:
+                    adapter.fast_strong_at["st1"] = time.monotonic()
+                started = asyncio.get_running_loop().time()
+                ws = AsyncMock()
+                ws.closed = False
+                await adapter._process_turn(ws, {"text": "про собак", "metadata": {"stationId": "st1"}})
+                self.assertLess(asyncio.get_running_loop().time() - started, 1.0)
+                self.assertEqual(ws.send_json.await_args.args[0]["data"]["text"], "ответ мозга")
+                for task in adapter.fast_pending:
+                    task.cancel()
+                await asyncio.gather(*adapter.fast_pending, return_exceptions=True)
+
+    async def test_the_shadow_file_tells_an_acted_turn_from_a_brain_answer_and_a_brain_failure(self):
+        adapter = await self.adapter(act="garbled", post=Scripted(["GARBLED"]))
+        await self.sent(adapter, GARBLED_PHRASE)   # acted: the brain never ran
+        adapter = await self.adapter(mode="shadow", post=Scripted(["Привет!"]))
+        adapter.turn.side_effect = RuntimeError("boom")   # the brain failed
+        await self.sent(adapter, BANTER_PHRASE)
+        adapter = await self.adapter(mode="shadow", post=Scripted(["Привет!"]))
+        await self.sent(adapter, BANTER_PHRASE)   # the brain answered
+        found = sqlite3.connect(self.shadow_db).execute("SELECT mode,acted,brain_reply,brain_unheard FROM fast_shadow ORDER BY id").fetchall()
+        self.assertEqual(found, [("on", 1, None, None), ("shadow", 0, None, None), ("shadow", 0, "ответ мозга", 0)])
+
+    async def test_a_gated_turn_is_marked_in_the_shadow_file(self):
+        adapter = await self.adapter(mode="shadow", post=Scripted(["GARBLED"]))
+        adapter.fast_strong_at["st1"] = time.monotonic()
+        await self.sent(adapter, GARBLED_PHRASE)
+        adapter = await self.adapter(mode="shadow", post=Scripted(["GARBLED"]))
+        await self.sent(adapter, GARBLED_PHRASE)
+        found = sqlite3.connect(self.shadow_db).execute("SELECT gated FROM fast_shadow ORDER BY id").fetchall()
+        self.assertEqual(found, [(1,), (0,)])
+
+    async def test_the_trace_note_is_written_before_the_spawned_record_task_runs(self):
+        adapter = await self.adapter(post=Scripted(["Привет!"]))
+        noted = []
+        adapter._fast_trace = lambda decision, mode, acted: noted.append((decision.kind, mode, acted))
+        route, _ = await adapter._fast_reply("st1", BANTER_PHRASE)
+        self.assertIsNotNone(route)
+        self.assertEqual(noted, [("banter", "on", True)])   # no task has been awaited since
+        await asyncio.gather(*adapter.fast_pending)
 
     async def test_an_emergency_phrase_never_reaches_the_model(self):
         post = Scripted(["Привет!"])

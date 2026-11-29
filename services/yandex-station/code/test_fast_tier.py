@@ -2,6 +2,7 @@
 the key and the phrase never reach a log line."""
 import asyncio
 import logging
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -66,7 +67,7 @@ class DecideTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_command_needs_a_command_word_and_a_mixed_phrase_stays_with_the_brain(self):
         fast = tier(Scripted(reply("COMMAND")))
-        for phrase, kind, reason in (("Предыдущий трек", "command", "model"), ("Ставьте их на паузу", "command", "model"),
+        for phrase, kind, reason in (("Предыдущий трек", "command", "model"), ("Прибавь гирлянду", "command", "model"),
                                      ("Расскажи шутку", "escalate", "command_no_stem"), ("Отмена", "escalate", "command_no_stem"),
                                      ("Включи свет и расскажи новости", "escalate", "command_no_stem")):
             with self.subTest(phrase):
@@ -82,6 +83,8 @@ class DecideTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_reply_that_claims_an_action_or_carries_digits_or_latin_or_a_list_is_rejected(self):
         for bad, why in (("Включил свет.", "action_claim"), ("Запомню это.", "action_claim"), ("Уже 5 часов.", "digit"),
+                         ("Разбужу, конечно.", "action_claim"), ("Гашу!", "action_claim"), ("Будет сделано!", "action_claim"),
+                         ("Отключила.", "action_claim"),
                          ("Hello there!", "latin_or_url"), ("Один. Два. Три.", "sentences"), ("Ответ: ESCALATE", "token_leak"),
                          ("- один\n- два", "markup"), ("а" * 250, "length"), (" ".join(["слово"] * 31), "words")):
             with self.subTest(bad[:20]):
@@ -98,6 +101,36 @@ class DecideTests(unittest.IsolatedAsyncioTestCase):
                 decision = await fast.decide(phrase)
                 self.assertEqual((decision.kind, decision.reason), ("escalate", why))
         self.assertEqual(post.calls, [])
+
+    async def test_how_to_and_where_questions_are_not_commands_even_when_the_model_says_so(self):
+        fast = tier(Scripted(reply("COMMAND")))
+        for phrase in ("как включить кондиционер", "где включается ночник", "какой сейчас трек", "куда поставить колонку"):
+            with self.subTest(phrase):
+                self.assertEqual((await fast.decide(phrase)).reason, "command_no_stem")
+
+    async def test_a_coherent_question_the_model_calls_garbled_is_the_brains(self):
+        decision = await tier(Scripted(reply("GARBLED"))).decide("сколько лет луне")
+        self.assertEqual((decision.kind, decision.reason), ("escalate", "garbled_fact"))
+
+    async def test_a_phrase_with_an_action_word_the_command_gate_knows_never_gets_a_fast_reply(self):
+        for phrase in ("разбуди меня пораньше", "погаси лампу", "запиши молоко в список покупок", "убавь гирлянду", "переключи розетку"):
+            with self.subTest(phrase):
+                decision = await tier(Scripted(reply("Хорошо."))).decide(phrase)
+                self.assertEqual((decision.kind, decision.reason), ("escalate", "deny"))
+
+    async def test_every_stem_of_the_command_gate_is_denied_for_banter(self):
+        for stem in fast_tier._COMMAND_STEMS:
+            with self.subTest(stem):
+                self.assertTrue(fast_tier.denied(stem + "ка"))
+        for phrase in ("запускай пылесос", "можешь сделать потеплее", "сделаешь кофе", "выруби кондей", "колонку погромче", "яркость побольше", "кондей потеплее", "потише", "статус колонки", "давай дальше"):
+            with self.subTest(phrase):
+                decision = await tier(Scripted(reply("Хорошо."))).decide(phrase)
+                self.assertEqual((decision.kind, decision.reason), ("escalate", "deny"))
+
+    def test_a_reply_that_confirms_an_action_is_not_spoken(self):
+        for claim in ("Готово!", "Выполняю.", "Сейчас погашу.", "Вырубаю!", "Зажгу.", "Выставлю.", "Открою."):
+            with self.subTest(claim):
+                self.assertIsNotNone(fast_tier.validate_reply(claim))
 
     async def test_every_failure_escalates_and_three_open_the_breaker_for_a_minute(self):
         clock = [0.0]
@@ -154,16 +187,125 @@ class SettingsTests(unittest.TestCase):
 
 
 class ShadowLogTests(unittest.TestCase):
+    SELECT = "SELECT turn,text,kind,candidate,ms,brain_reply,brain_unheard,acted,mode FROM fast_shadow"
+
     def test_the_candidate_and_the_brain_reply_land_in_the_private_file(self):
         with tempfile.TemporaryDirectory() as directory:
             path = directory + "/fast-shadow.sqlite3"
             decision = fast_tier.Decision("banter", "model", "Привет!", "Привет!", 240)
-            fast_tier.log_shadow(path, "привет", decision, "qwen-3.8-27b", "Здравствуй.", False)
-            row = sqlite3.connect(path).execute("SELECT turn,text,kind,candidate,ms,brain_reply,brain_unheard FROM fast_shadow").fetchone()
-        self.assertEqual(row, (jev.turn_hash("привет"), "привет", "banter", "Привет!", 240, "Здравствуй.", 0))
+            fast_tier.log_shadow(path, "привет", decision, "qwen-3.8-27b", "Здравствуй.", brain_unheard=False, acted=False, mode="shadow", gated=False)
+            row = sqlite3.connect(path).execute(self.SELECT).fetchone()
+        self.assertEqual(row, (jev.turn_hash("привет"), "привет", "banter", "Привет!", 240, "Здравствуй.", 0, 0, "shadow"))
+
+    def test_a_turn_the_brain_never_answered_has_null_not_zero(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = directory + "/fast-shadow.sqlite3"
+            decision = fast_tier.Decision("garbled", "model", None, "GARBLED", 200)
+            fast_tier.log_shadow(path, "ляля", decision, "m", None, brain_unheard=None, acted=True, mode="on", gated=False)
+            row = sqlite3.connect(path).execute(self.SELECT).fetchone()
+        self.assertEqual(row[5:], (None, None, 1, "on"))
+
+    def test_a_missing_directory_is_created_private_and_the_file_is_0600(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = directory + "/state/aisis/fast-shadow.sqlite3"
+            fast_tier.log_shadow(path, "привет", fast_tier.Decision("escalate", "model"), "m", "ответ", brain_unheard=False, acted=False, mode="shadow", gated=False)
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            self.assertEqual(os.stat(os.path.dirname(path)).st_mode & 0o777, 0o700)
+            self.assertEqual(sqlite3.connect(path).execute("SELECT count(*) FROM fast_shadow").fetchone(), (1,))
+
+    def test_a_file_made_before_the_acted_and_mode_columns_is_upgraded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = directory + "/fast-shadow.sqlite3"
+            old = sqlite3.connect(path)
+            old.execute("CREATE TABLE fast_shadow(id INTEGER PRIMARY KEY, ts REAL NOT NULL, turn TEXT NOT NULL, text TEXT NOT NULL, kind TEXT NOT NULL, "
+                        "reason TEXT NOT NULL, candidate TEXT, ms INTEGER, model TEXT, brain_reply TEXT, brain_unheard INTEGER)")
+            old.commit()
+            old.close()
+            fast_tier.log_shadow(path, "привет", fast_tier.Decision("escalate", "model"), "m", "ответ", brain_unheard=False, acted=False, mode="shadow", gated=False)
+            self.assertEqual(sqlite3.connect(path).execute("SELECT acted,mode FROM fast_shadow").fetchone(), (0, "shadow"))
+
+    def test_an_existing_wide_file_is_narrowed_and_its_directory_left_alone(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = directory + "/state"
+            os.mkdir(state, 0o755)
+            os.chmod(state, 0o755)
+            path = state + "/fast-shadow.sqlite3"
+            sqlite3.connect(path).close()
+            os.chmod(path, 0o644)
+            fast_tier.log_shadow(path, "привет", fast_tier.Decision("escalate", "model"), "m", "ответ", brain_unheard=False, acted=False, mode="shadow", gated=False)
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            self.assertEqual(os.stat(state).st_mode & 0o777, 0o755)
+
+    def test_a_chmod_error_never_fails_the_row(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = directory + "/fast-shadow.sqlite3"
+            sqlite3.connect(path).close()
+            os.chmod(path, 0o644)
+            real = os.chmod
+            os.chmod = lambda *args, **kwargs: (_ for _ in ()).throw(PermissionError())
+            try:
+                fast_tier.log_shadow(path, "привет", fast_tier.Decision("escalate", "model"), "m", "ответ", brain_unheard=False, acted=False, mode="shadow", gated=False)
+            finally:
+                os.chmod = real
+            self.assertEqual(sqlite3.connect(path).execute("SELECT count(*) FROM fast_shadow").fetchone(), (1,))
+
+    def test_two_threads_writing_the_first_rows_after_an_upgrade_lose_none(self):
+        import threading
+        with tempfile.TemporaryDirectory() as directory:
+            path = directory + "/fast-shadow.sqlite3"
+            old = sqlite3.connect(path)
+            old.execute("CREATE TABLE fast_shadow(id INTEGER PRIMARY KEY, ts REAL NOT NULL, turn TEXT NOT NULL, text TEXT NOT NULL, kind TEXT NOT NULL, "
+                        "reason TEXT NOT NULL, candidate TEXT, ms INTEGER, model TEXT, brain_reply TEXT, brain_unheard INTEGER)")
+            old.commit()
+            old.close()
+            threads = [threading.Thread(target=fast_tier.log_shadow, args=(path, "привет", fast_tier.Decision("escalate", "model"), "m", "ответ"),
+                                        kwargs={"brain_unheard": False, "acted": False, "mode": "shadow", "gated": False}) for _ in range(8)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            self.assertEqual(sqlite3.connect(path).execute("SELECT count(*) FROM fast_shadow").fetchone(), (8,))
+
+    def test_a_duplicate_column_from_another_process_is_not_an_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = directory + "/fast-shadow.sqlite3"
+            old = sqlite3.connect(path)
+            old.execute("CREATE TABLE fast_shadow(id INTEGER PRIMARY KEY, ts REAL NOT NULL, turn TEXT NOT NULL, text TEXT NOT NULL, kind TEXT NOT NULL, "
+                        "reason TEXT NOT NULL, candidate TEXT, ms INTEGER, model TEXT, brain_reply TEXT, brain_unheard INTEGER)")
+            old.commit()
+            old.close()
+            columns = fast_tier.SHADOW_COLUMNS
+            fast_tier.SHADOW_COLUMNS = (("acted", "INTEGER"), ("acted", "INTEGER"))   # the second ALTER sees the column the first added
+            try:
+                fast_tier._prepare_shadow(path)
+            finally:
+                fast_tier.SHADOW_COLUMNS = columns
+            self.assertIn("acted", {row[1] for row in sqlite3.connect(path).execute("PRAGMA table_info(fast_shadow)")})
+
+    def test_an_existing_parent_directory_keeps_its_mode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            os.chmod(directory, 0o755)
+            fast_tier._prepare_shadow(directory + "/fast-shadow.sqlite3")
+            self.assertEqual(os.stat(directory).st_mode & 0o777, 0o755)
+
+    def test_a_file_widened_or_removed_after_the_first_row_is_repaired(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = directory + "/fast-shadow.sqlite3"
+            row = dict(brain_unheard=False, acted=False, mode="shadow", gated=False)
+            decision = fast_tier.Decision("escalate", "model")
+            fast_tier.log_shadow(path, "привет", decision, "m", "ответ", **row)
+            os.chmod(path, 0o644)
+            fast_tier.log_shadow(path, "привет", decision, "m", "ответ", **row)
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            os.remove(path)
+            fast_tier.log_shadow(path, "привет", decision, "m", "ответ", **row)
+            self.assertEqual(sqlite3.connect(path).execute("SELECT count(*) FROM fast_shadow").fetchone(), (1,))
 
     def test_an_unwritable_file_costs_nothing(self):
-        fast_tier.log_shadow("/nonexistent-dir/x.sqlite3", "привет", fast_tier.Decision("escalate", "model"), "m", None, False)
+        with tempfile.TemporaryDirectory() as directory:
+            blocker = directory + "/file"
+            open(blocker, "w").close()
+            fast_tier.log_shadow(blocker + "/x.sqlite3", "привет", fast_tier.Decision("escalate", "model"), "m", None, brain_unheard=None, acted=False, mode="shadow", gated=False)
 
 
 class CorrectorPostTests(unittest.IsolatedAsyncioTestCase):
@@ -211,6 +353,54 @@ class CorrectorPostTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(Exception) as raised:
                     await post(fast_tier.Credential(KEY, "fp"), body, 1.0)
                 self.assertEqual(raised.exception.cooldown_seconds, cooldown)
+
+    async def test_the_status_decides_when_an_edge_answers_with_a_body_that_is_not_json(self):
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        async def html_502(request):
+            return web.Response(text="<html>Bad Gateway</html>", status=502, content_type="text/html")
+
+        async def text_429(request):
+            return web.Response(text="Too Many Requests", status=429, content_type="text/plain")
+
+        async def text_401(request):
+            return web.Response(text="Unauthorized", status=401, content_type="text/plain")
+
+        async def text_200(request):
+            return web.Response(text="not json", status=200, content_type="text/plain")
+
+        app = web.Application()
+        for path, handler in (("/502", html_502), ("/429", text_429), ("/401", text_401), ("/200", text_200)):
+            app.router.add_post(path, handler)
+        async with TestClient(TestServer(app)) as client:
+            body = {"model": "m", "messages": []}
+            for path, code, cooldown in (("/502", "http_502", 30), ("/429", "rate_limited", 60), ("/401", "auth", 3600), ("/200", "http_200", 30)):
+                post = fast_tier.corrector_post(client.session, str(client.make_url(path)), "none")
+                with self.assertRaises(fast_tier.Failover) as raised:
+                    await post(fast_tier.Credential(KEY, "fp"), body, 1.0)
+                self.assertEqual((str(raised.exception), raised.exception.cooldown_seconds), (code, cooldown))
+
+    async def test_a_slow_call_is_a_timeout_not_a_failover_for_the_key(self):
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        async def slow(request):
+            await asyncio.sleep(2)
+            return web.json_response({})
+
+        app = web.Application()
+        app.router.add_post("/slow", slow)
+        async with TestClient(TestServer(app)) as client:
+            post = fast_tier.corrector_post(client.session, str(client.make_url("/slow")), "none")
+            with self.assertRaises(asyncio.TimeoutError):
+                await post(fast_tier.Credential(KEY, "fp"), {"model": "m", "messages": []}, 0.1)
+
+
+class CredentialTests(unittest.TestCase):
+    def test_the_secret_stays_out_of_the_repr(self):
+        self.assertNotIn(KEY, repr(fast_tier.Credential(KEY, "fp")))
+        self.assertNotIn(KEY, str(fast_tier.Credential(KEY, "fp")))
 
 
 if __name__ == "__main__":
