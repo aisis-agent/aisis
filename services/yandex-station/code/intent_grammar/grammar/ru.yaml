@@ -714,6 +714,24 @@ intents:
     action: {executor: ha.light_brightness, args: {percent: "$value", room: "$room"}}
     reply: {kind: earcon}
     examples: [{say: "яркость пятьдесят", slots: {value: 50}}, {say: "свет на кухне на семьдесят процентов", slots: {value: 70, room: kitchen}}]
+  # «Включи свет на десять процентов»: the quasar layer answers it with a question («Сделать яркость 10 процентов?») about the light of the
+  # speaker's own room, which may be a plug that only switches on and off. This intent never acts: before the container's handlers it reads
+  # the resolved light's capabilities and, only when none of the room's lights can be dimmed, says so by name; otherwise it declines and the
+  # container goes on (ticket «brightness asked of an on/off light»).
+  - id: light.brightness_check
+    tier: query
+    phase: pre
+    labels: [LIGHT_CMD, light, brightness]
+    guards: [not_question]
+    slots:
+      value: {type: percent, range: [1, 99]}
+      room: {type: rooms}
+    patterns:
+      - "{on_verb} {light_words} (в|на)? {room}? (на|до) {value}"
+    action: {executor: ha.light_percent_check, args: {percent: "$value", room: "$room"}}
+    reply: {kind: none}
+    examples: [{say: "включи свет на десять процентов", slots: {value: 10}}, {say: "включи свет в студии на 10%", slots: {value: 10, room: studio}}]
+    negatives: ["включи свет", "включи свет на кухне", "включи свет на сто процентов"]
 
   # ── devices, climate ────────────────────────────────────────────────────
   - id: device.on

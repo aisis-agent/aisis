@@ -37,6 +37,7 @@ from intent_grammar.timewords import plural
 from timers import duration_accusative, left_text
 import voice_skills
 import capabilities
+import home_status
 import clarify
 import correction
 import utterance_trace
@@ -53,6 +54,8 @@ IDLE_KEYS = frozenset(("next", "previous", "pause", "resume"))   # a stop keeps 
 TIMER_CANCEL_REMINDER_HINT = "Таймеров нет, есть напоминание. Чтобы отменить его, скажи: отмени напоминание."
 UNKNOWN_DEVICE = "refuse.unknown_device"
 DANGLING_VERB = "asr.dangling_verb"
+LIGHT_PERCENT_CHECK = "ha.light_percent_check"
+HOOK_BUDGET_S = 0.2            # the overlay gives the hook 250 ms: a read that is not done by then is left to the container
 
 MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря")
 WEEKDAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
@@ -391,7 +394,7 @@ class IntentRouter:
                 heard = text
                 decision = self.classify(text, phase, fallback=not self.asked_a_question(station))
                 decision, text = self._with_joined_answer(station, text, phase, decision)
-                route = await self._run_decision(station, text, decision, via_quasar)
+                route = await self._run_decision(key or station, text, decision, via_quasar)
                 if route.kind == "none" and text != heard and decision is not None and not via_quasar \
                         and not self.executable(decision, via_quasar=False, station=station):
                     # the clarification's answer completes a phrase of the quasar layer: it cannot run it from here, so it says what it understood
@@ -643,9 +646,33 @@ class IntentRouter:
             if not line:
                 return NONE
             return Route("reply", line, listen=tier == "clarify", intent=intent, source="grammar")
+        if (decision.action or {}).get("executor") == LIGHT_PERCENT_CHECK:
+            return await self._light_percent_check(station, decision)
         if not self.executable(decision, via_quasar=via_quasar, station=station):
             return self._declined(decision)
         return await self._execute(station, decision, via_quasar)
+
+    async def _light_percent_check(self, station: str, decision: Decision) -> Route:
+        """«Включи свет на 10 процентов» when no light of the resolved room can be dimmed: say which light the speaker understood and that it
+        only has on and off, instead of the container's pointless «Сделать яркость 10 процентов?». Reads only; any other case (a light that
+        dims, an unknown room, Home Assistant slow) leaves the phrase to the container."""
+        if self.ha is None:
+            return NONE
+        args = (decision.action or {}).get("args") or {}
+        try:
+            found = await asyncio.wait_for(self.ha.undimmable_lights(args, station), HOOK_BUDGET_S)
+        except Exception:   # Home Assistant slow or down: the container's own handling stands
+            return NONE
+        percent = args.get("percent")
+        if found is None or not isinstance(percent, (int, float)):
+            return NONE
+        area, names = found
+        percent = int(percent)
+        spoken = home_status.and_list([clarify.accusative(name.lower()) for name in names[:2]])
+        where = home_status.locative(area)
+        text = (f"{where[:1].upper()}{where[1:]} {spoken} нельзя включить на {percent} "
+                f"{plural(percent, 'процент', 'процента', 'процентов')}, только на 100. Или ты имел в виду другой свет?")
+        return Route("reply", text, intent=decision.intent, source="grammar")
 
     def _declined(self, decision: Decision) -> Route:
         """A decision the adapter does not run. Unconfigured timers still answer honestly instead of leaving the brain to

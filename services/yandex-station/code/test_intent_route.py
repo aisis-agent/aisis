@@ -16,6 +16,8 @@ import timers as timers_module
 from adapter import ERROR_REPLY, Adapter
 from intent_grammar import backtest
 from intent_grammar.backtest import Row
+from ha_actions import HaActions
+import test_ha_actions as ha_fixtures
 
 NOW = datetime(2026, 11, 16, 17, 5, tzinfo=timezone.utc)
 
@@ -562,6 +564,44 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await r.route("quasar", "дальше", phase="pre", via_quasar=True)).kind, "none")   # the container tries first
         r.note_reply("st", "Рассказать подробнее?", brain=True)
         self.assertEqual((await r.route("st", "дальше")).kind, "none")                # «дальше» answers the brain's question: its story goes on
+
+    def studio_router(self, dimmable=False):
+        """The Studio speaker's home: its only light is a plug that switches on and off (the recorded 2026-11-28 case), optionally a dimmable lamp too."""
+        states = [dict(state) for state in ha_fixtures.STATES if state["entity_id"] != "light.studio_plug"]
+        states.append({"entity_id": "light.studio_plug", "state": "off",
+                       "attributes": {"supported_color_modes": ["onoff"], "friendly_name": "Ультра лампа"}})
+        if dimmable:
+            states.append({"entity_id": "light.studio_lamp", "state": "off", "attributes": {"supported_color_modes": ["brightness"]}})
+            ha_fixtures.AREA_ENTITIES["Студия"].append("light.studio_lamp")
+            self.addCleanup(ha_fixtures.AREA_ENTITIES["Студия"].remove, "light.studio_lamp")
+        self.fake_ha = ha_fixtures.FakeHa(states)
+        return router(ha=HaActions(self.fake_ha.get, self.fake_ha.post))
+
+    async def test_a_percent_for_a_light_that_only_switches_is_refused_by_name_and_runs_nothing(self):
+        """The owner said «Включи свет в туалете на 10%»; the room was lost, the Studio's plug was resolved and «Сделать яркость 10 процентов?» was asked."""
+        r = self.studio_router()
+        got = await r.route("quasar", "Включи свет на десять процентов.", phase="pre", via_quasar=True, device=ha_fixtures.STUDIO)
+        self.assertEqual(got.kind, "reply")
+        self.assertEqual(got.text, "В студии ультра лампу нельзя включить на 10 процентов, только на 100. Или ты имел в виду другой свет?")
+        self.assertFalse(got.listen)
+        self.assertEqual(self.fake_ha.services, [])                                  # nothing was switched
+        named = await r.route("quasar", "включи свет в студии на 10%", phase="pre", via_quasar=True, device=ha_fixtures.BEDROOM)
+        self.assertIn("ультра лампу", named.text)                                    # a room that was said wins over the speaker's own
+
+    async def test_a_percent_is_left_to_the_container_when_a_light_of_the_room_can_dim(self):
+        r = self.studio_router(dimmable=True)
+        got = await r.route("quasar", "Включи свет на десять процентов.", phase="pre", via_quasar=True, device=ha_fixtures.STUDIO)
+        self.assertEqual(got.kind, "none")
+        self.assertEqual(self.fake_ha.services, [])
+        other = await r.route("quasar", "включи свет на кухне на 30 процентов", phase="pre", via_quasar=True, device=ha_fixtures.STUDIO)
+        self.assertEqual(other.kind, "none")                                         # the kitchen lamp dims
+
+    async def test_the_percent_check_never_blocks_a_plain_light_command_or_an_unknown_room(self):
+        r = self.studio_router()
+        for text in ("включи свет", "включи свет на сто процентов"):
+            with self.subTest(text=text):
+                self.assertEqual((await r.route("quasar", text, phase="pre", via_quasar=True, device=ha_fixtures.STUDIO)).kind, "none")
+        self.assertEqual((await r.route("quasar", "включи свет на десять процентов", phase="pre", via_quasar=True)).kind, "none")   # no speaker: no room, no guess
 
     async def test_timers_alarms_and_the_off_state(self):
         timers = FakeTimers()
