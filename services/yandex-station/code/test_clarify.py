@@ -196,6 +196,35 @@ class WordingTests(unittest.TestCase):
         self.assertEqual(bare.describe("мумба"), "Прозвучало «мумба», но что сделать, не ясно.")
 
 
+class NameKeyTests(unittest.TestCase):
+    """A name is the same name however it is spelled; a name that is only like another is not (that is a question, not a command)."""
+
+    def same(self, heard, name):
+        return bool(clarify.name_keys(clarify.content_words(heard)) & clarify.name_keys(clarify.content_words(name)))
+
+    def test_spellings_of_one_name_share_a_key(self):
+        for heard in ("ультралампу", "ультра лампу", "ультра-лампа", "Ультра Лампа", "ультралампочка", "ультра лампочку", "ультралампы"):
+            with self.subTest(heard=heard):
+                self.assertTrue(self.same(heard, "Ультра лампа"))
+        for heard in ("студию", "студия", "в студии", "Студии"):
+            with self.subTest(heard=heard):
+                self.assertTrue(self.same(heard, "Студия"))
+
+    def test_a_name_that_is_only_like_another_shares_none(self):
+        for heard in ("ультра ламбу", "ультра лапу", "ультра", "лампу", "ультра лампа два", "ультралампа студия", "пальцы"):
+            with self.subTest(heard=heard):
+                self.assertFalse(self.same(heard, "Ультра лампа"))
+        self.assertFalse(self.same("студент", "Студия"))
+        self.assertFalse(self.same("ультра лампа 2", "Ультра лампа"))
+
+    def test_an_unavailable_light_says_so_in_its_own_gender(self):
+        for name, said in (("Студия", "Студия сейчас недоступна."), ("Глобус", "Глобус сейчас недоступен."), ("Лампы", "Лампы сейчас недоступны."),
+                           ("Ультра лампа", "Ультра лампа сейчас недоступна.")):
+            with self.subTest(name=name):
+                self.assertEqual(clarify.Named(Entity("light.x", name, "unavailable"), None).unavailable, said)
+        self.assertIsNone(clarify.Named(Entity("light.x", "Студия", "off"), None).unavailable)
+
+
 class DialogTests(unittest.IsolatedAsyncioTestCase):
     async def router(self, *entities):
         home = FakeHome(*entities)

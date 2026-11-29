@@ -189,6 +189,12 @@ class IntentRouter:
         return (self.clarify_mode == "on" and not via_quasar and phase is None and not self.asked_a_question(station)
                 and (decision is None or decision.fuzzy or decision.tier == "confirm"))
 
+    def _catch_all(self, decision: Decision | None, phase: str | None, via_quasar: bool, station: str) -> bool:
+        """Only a catch-all answers the turn (or nothing does), and it is the speaker's own turn that the quasar layer has already failed to read:
+        the phrase may still name a light of the catalog that the container's matcher missed."""
+        return (decision is None or decision.tier == "reprompt" or decision.intent == UNKNOWN_DEVICE) \
+            and self._guessable(None, phase, via_quasar, station)
+
     def _decide_in(self, text: str, context: Any) -> Decision | None:
         return self.grammar.decide(text, context=context)
 
@@ -394,7 +400,14 @@ class IntentRouter:
                 heard = text
                 decision = self.classify(text, phase, fallback=not self.asked_a_question(station))
                 decision, text = self._with_joined_answer(station, text, phase, decision)
-                route = await self._run_decision(key or station, text, decision, via_quasar)
+                # Nothing real read the phrase (no reading, the reprompt, the refusal of an unknown device): the quasar layer matched no name, so
+                # the catalog is read here. A light the words name exactly (glued, apart, another case) is run; a name that is merely close
+                # is asked about below; anything else keeps its answer.
+                named = await self._named_light(text) if self._catch_all(decision, phase, via_quasar, station) else None
+                if named is not None:
+                    route, decision = named, None   # the trace names the call, not the catch-all it replaced
+                else:
+                    route = await self._run_decision(key or station, text, decision, via_quasar)
                 if route.kind == "none" and text != heard and decision is not None and not via_quasar \
                         and not self.executable(decision, via_quasar=False, station=station):
                     # the clarification's answer completes a phrase of the quasar layer: it cannot run it from here, so it says what it understood
@@ -562,6 +575,28 @@ class IntentRouter:
             return Route("reply", offer.say, listen=True, intent="clarify.ask", source="correction")
         utterance_trace.note(asked="clarify")
         return Route("reply", self.clarifier.short_question(options), listen=True, intent="clarify.which", source="correction")
+
+    async def _named_light(self, text: str) -> Route | None:
+        """«Выключи ультралампу»: the light the words name exactly (`Clarifier.named_light`) is switched as one standard service call and the
+        state read back is said; a light Home Assistant sees unavailable is said to be, nothing is called. None: no light is named that surely."""
+        if self.clarify_mode != "on":
+            return None
+        named = await self.clarifier.named_light(text)
+        if named is None:
+            return None
+        if named.unavailable is not None:
+            return Route("reply", named.unavailable, intent="clarify.unavailable", source="correction")
+        try:
+            done = await self.clarifier.home.act(named.call)
+        except Exception as err:   # ha-cli unreachable: said, never silently dropped
+            LOG.warning("clarify_act_failed class=%s", type(err).__name__)
+            utterance_trace.error("clarify act: " + type(err).__name__)
+            done = clarify.ACT_FAILED
+        return Route("reply", done, intent="clarify.act", source="correction")
+
+    async def names_home_thing(self, query: str) -> bool:
+        """The words of a music request name something of the home or the speaker: no title to play (the adapter's `/music/play`)."""
+        return await self.clarifier.names_home_thing(query)
 
     async def _clarify(self, station: str, key: str | None, text: str, *, floor: float, always: bool, cooldown: bool = False,
                        intent: str = "clarify.nothing", via_quasar: bool = False) -> Route | None:

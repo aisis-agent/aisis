@@ -120,6 +120,22 @@ class Option:
     call: HaCall | None = None
 
 
+@dataclass(frozen=True)
+class Named:
+    """The one light a command named exactly (`Clarifier.named_light`) and the call that does what the verb said."""
+    entity: Entity
+    call: HaCall
+
+    @property
+    def unavailable(self) -> str | None:
+        """What to say when Home Assistant sees the light unavailable: nothing is called, and it is not an unknown device."""
+        if self.entity.state not in _DEAD:
+            return None
+        head = self.entity.name.split()[0] if self.entity.name.split() else ""
+        ending = "на" if head.endswith(("а", "я")) else "ны" if head.endswith(("ы", "и")) else "но" if head.endswith(("о", "е")) else "ен"
+        return f"{self.entity.name[:1].upper()}{self.entity.name[1:]} сейчас недоступ{ending}."
+
+
 class Home(Protocol):
     """The seam to Home Assistant: the catalog with the live states, and one service call. Both may fail; the caller degrades."""
     async def entities(self) -> Sequence[Entity]: ...
@@ -232,6 +248,34 @@ def unglue(words: Words, heard: Sequence[str], name: Sequence[str]) -> list[str]
         pair = next(((a, b) for a, b in zip(name, name[1:]) if len(word) >= 6 and words.score(word, a + b) >= 0.8), None)
         said.extend(pair if pair else (word,))
     return said
+
+_DIMINUTIVES = (("лампочк", "ламп"),)   # «ультралампочка» is «ультра лампа»; a diminutive is listed only when the home says it that way
+_SELF = frozenset(("я", "мы", "мне", "меня", "нам", "нас"))   # a short phrase that opens with one is about the speaker, not a title to play
+
+
+def _base(word: str) -> str:
+    """A word without its case ending, spelled as the catalog and far-field speech spell it alike: «студию», «студия», «студии» are «студ»."""
+    base = stem(word)
+    if len(base) > 4 and base.endswith("и"):   # the stemmer leaves «студи» for «студию» and «студ» for «студия»
+        base = base[:-1]
+    for small, plain in _DIMINUTIVES:
+        if base.endswith(small):
+            base = base[:-len(small)] + plain
+    return base
+
+
+def content_words(text: str) -> list[str]:
+    """The words of a name or of what was heard that say which thing is meant: no preposition, pronoun or filler."""
+    return [word for word in tokens(text) if word not in _NOISE]
+
+
+def name_keys(words: Sequence[str]) -> frozenset[str]:
+    """The spellings a name has when it is said together, apart, with a hyphen, in any case: the words joined with only the last one's ending cut
+    (a glued «ультралампу» keeps its middle), and with every word's ending cut («лампу студии» for «лампа студии»). Two names are one name when
+    they share a key. Exact by construction: a word that is merely like another has no key in common with it."""
+    if not words:
+        return frozenset()
+    return frozenset(("".join(words[:-1]) + _base(words[-1]), "".join(_base(word) for word in words)))
 
 
 def nearness(words: Words, heard: Sequence[str], phrase: Sequence[str], name: frozenset[str] = frozenset(),
@@ -438,6 +482,47 @@ class Clarifier:
                 found.append(Option(phrase, " ".join(verb.ask.format(n=accusative(name)).split()), BARE_VERB_SCORE, "home", entity.entity_id,
                                     _says(phrase, tuple(dict.fromkeys(tokens(name)))), call))
         return found
+
+    async def named_light(self, heard_text: str) -> Named | None:
+        """«Выключи ультралампу»: an on or off verb and nothing but the name of ONE light of the catalog, however it is spelled (together,
+        apart, hyphenated, in any case, a diminutive). Exact, never near: a name that is merely like a catalog name is a question (`options`),
+        and any word that is no part of the command (an extra word, a negation, a question) makes it no command. None: not that."""
+        spoken = tokens(heard_text)
+        canon = self.grammar.canon
+        if "?" in heard_text or any(word in canon.negation or word in canon.question_words for word in spoken):
+            return None
+        said = [word for word in spoken if word not in canon.wake and word not in canon.lead_in and word not in canon.fillers]
+        forms = self.grammar.lexicon_forms
+        verbs = ((ON, forms.get("on_verb", ())), (OFF, forms.get("off_verb", ())))
+        match = None
+        for at in (0, -1):      # «выключи ультралампу» and «ультралампу выключи»
+            for verb, names in verbs:
+                if said and match is None and self.words.member(said[at], names):
+                    match = (verb, said[1:] if at == 0 else said[:-1])
+        if match is None:
+            return None
+        verb, rest = match
+        heard = name_keys(content_words(" ".join(rest)))
+        found = [entity for entity in await self.refresh() if entity.domain == "light" and heard & name_keys(content_words(entity.name))]
+        if not heard or len(found) != 1:
+            return None
+        entity = found[0]
+        return Named(entity, HaCall(entity.domain, verb.service, entity.entity_id, entity.name, verb.expect, verb.done))
+
+    async def names_home_thing(self, query: str) -> bool:
+        """The words of a music request are the name of something of the home (a catalog entity under any spelling, a room, a kind of device) or a
+        short statement about the speaker («я работаю»): none of these is a title to play, whatever the library holds under that name."""
+        words, content = tokens(query), content_words(query)
+        if not content:
+            return False
+        if len(words) <= 2 and words[0] in _SELF:
+            return True
+        forms = [form for group in ("rooms", "devices") for named in self.grammar.groups.get(group, {}).values() for form in named]
+        forms += [*self.grammar.lexicon_forms.get("light_words", ()), *self.grammar.lexicon_forms.get("ac_words", ())]
+        if all(self.words.member(word, forms) for word in content):
+            return True
+        heard = name_keys(content)
+        return any(heard & name_keys(content_words(entity.name)) for entity in await self.refresh())
 
     @staticmethod
     def short_question(options: Sequence[Option]) -> str:
