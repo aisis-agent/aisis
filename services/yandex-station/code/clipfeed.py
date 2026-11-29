@@ -249,7 +249,8 @@ def endpoint_hints(clip: dict) -> list[str]:
     if clip.get("voiced_ms") is not None and clip["voiced_ms"] < SHORT_SPEECH_MS:
         lines.append("⚠ речи всего %s мс: начало или конец могли обрезаться" % clip["voiced_ms"])
     first = _norm(heard).split(" ")[0] if heard else ""
-    if clip.get("first_in_dialog") and not clip.get("activation") and first and not first.startswith(WAKE_WORDS):
+    cut_name = (clip.get("reason") or "").startswith("wake_cut:")   # the gateway cut the name off this clip's head: the transcript starts with the request
+    if clip.get("first_in_dialog") and not clip.get("activation") and not cut_name and first and not first.startswith(WAKE_WORDS):
         lines.append("⚠ первая реплика диалога начинается с «%s», а не со слова активации: «Алиса» могла исказиться" % first)
     return lines
 
@@ -321,13 +322,38 @@ def evidence_caption_lines(evidence: dict | None, traces: list[dict]) -> list[tu
     return trace_view.evidence_lines(evidence, traces)
 
 
+def sibling_clips(conn: sqlite3.Connection, clip: dict, end: float) -> list[dict]:
+    """Other sent clips with the same phrase whose call could be taken for this clip's (the owner repeating a phrase seconds after the
+    question): {"id", "ts"}. Only a hint for assigning calls; a failure means no siblings."""
+    wanted = trace_view.norm(clip.get("transcript"))
+    if not wanted:
+        return []
+    try:
+        rows = conn.execute("SELECT id, ts, transcript FROM voice_clips WHERE status='sent' AND ts BETWEEN ? AND ? AND id<>?",
+                            (clip["ts"] - trace_view.MATCH_BEFORE_S - trace_view.MATCH_AFTER_S, end + trace_view.MATCH_AFTER_S, clip["id"])).fetchall()
+        return [{"id": row[0], "ts": row[1]} for row in rows if trace_view.norm(row[2]) == wanted]
+    except Exception as exc:
+        LOG.warning("clip_feed_siblings_failed clip=%s class=%s", clip["id"], type(exc).__name__)
+        return []
+
+
+def calls_of_clip(clip: dict, siblings: list[dict], traces: list[dict]) -> list[dict]:
+    """`traces` (already the ones with this clip's phrase) that no identical-phrase sibling owns: a call belongs to the latest clip of that phrase
+    that was archived before it started, else to the earliest one (clips are archived before their call runs)."""
+    def owner(trace: dict) -> str:
+        candidates = [{"id": clip["id"], "ts": clip["ts"]}, *siblings]
+        before = [c for c in candidates if c["ts"] <= trace["ts"]]
+        return (max(before, key=lambda c: c["ts"]) if before else min(candidates, key=lambda c: c["ts"]))["id"]
+    return [t for t in traces if owner(t) == clip["id"]]
+
+
 def processing_lines(conn: sqlite3.Connection, clip: dict, end: float, dialog: dict | None = None,
                      evidence: dict | None = None) -> list[tuple[int, str]]:
     """How the adapter processed the clip, as ranked caption lines, then the stored second opinion when no trace carries the alternatives.
     Diagnostics must never keep a clip from the owner: a failure shows as a line."""
     try:
         traces = dialogstore.traces_between(conn, clip["ts"] - trace_view.MATCH_BEFORE_S, end + trace_view.MATCH_AFTER_S)
-        mine = trace_view.traces_of_clip(clip, traces, end)
+        mine = calls_of_clip(clip, sibling_clips(conn, clip, end), trace_view.traces_of_clip(clip, traces, end))
         lines = trace_caption_lines(clip, mine, dialog, end) + evidence_caption_lines(evidence, mine)
         if clip["status"] == "sent" and (clip.get("transcript") or "").strip():
             # What ha-cli verified for the phrase (the quasar layer's own Home Assistant calls are not in the adapter's trace; the

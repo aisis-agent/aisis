@@ -118,6 +118,30 @@ class Caption(unittest.TestCase):
         clip["activation"] = {"ts": 1.0, "transcript": "Алиса"}
         self.assertNotIn("«Алиса» могла исказиться", "\n".join(clipfeed.endpoint_hints(clip)))
 
+    def test_a_name_the_gateway_cut_is_not_reported_as_distorted(self):
+        """Ticket #154: reason wake_cut:<name> means the cut succeeded; the transcript starts with the request on purpose."""
+        clip = clip_row(first_in_dialog=True, transcript="включи свет", reason="wake_cut:Алиса")
+        self.assertNotIn("«Алиса» могла исказиться", "\n".join(clipfeed.endpoint_hints(clip)))
+
+    def test_a_repeated_phrase_keeps_its_own_call_and_alternatives_in_each_caption(self):
+        """Ticket #251: the same phrase twice within 3 s: each clip shows the call that followed it, not the question's."""
+        with tempfile.TemporaryDirectory() as folder:
+            conn = voiceclips.connect(os.path.join(folder, "dialogs.sqlite3"))
+            now = time.time() - 60
+            question = clip_row(id="20261117T160337-aaaaaa", ts=now)
+            reply = clip_row(id="20261117T160339-bbbbbb", ts=now + 2)
+            for row in (question, reply):
+                conn.execute("INSERT INTO voice_clips(id, ts, path, status, transcript, trigger) VALUES (?,?,?,?,?,?)",
+                             (row["id"], row["ts"], "x.wav", "sent", row["transcript"], "vad"))
+            conn.commit()
+            first, second = {**TRACE, "id": 1, "ts": now + 0.6, "reply": "первый"}, {**TRACE, "id": 2, "ts": now + 2.6, "reply": "второй"}
+            with mock.patch.object(clipfeed.dialogstore, "traces_between", return_value=[first, second]):
+                lines_q = [line for _, line in clipfeed.processing_lines(conn, dict(question), now + 2)]
+                lines_r = [line for _, line in clipfeed.processing_lines(conn, dict(reply), now + 30)]
+            conn.close()
+        self.assertTrue(any("первый" in line for line in lines_q) and not any("второй" in line for line in lines_q), lines_q)
+        self.assertTrue(any("второй" in line for line in lines_r) and not any("первый" in line for line in lines_r), lines_r)
+
     def test_without_a_known_address_the_link_line_says_so_and_keeps_the_path(self):
         self.assertEqual(clipfeed.link_line(clip_row(), BASE), "🔗 %s/session/%s" % (BASE, DIALOG))
         self.assertEqual(clipfeed.link_line(clip_row(dialog_id=None), BASE), "🔗 %s/session/clip/20261117T160337-f7efcc" % BASE)

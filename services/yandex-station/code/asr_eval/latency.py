@@ -22,6 +22,7 @@ import tempfile
 import time
 import wave
 from pathlib import Path
+from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from asr_eval import private  # noqa: E402
@@ -29,6 +30,8 @@ from asr_eval import private  # noqa: E402
 RATE = 16000
 FRAME = RATE // 50          # 20 ms
 TAIL_S = 2.5                # silence played after the clip: longer than the endpoint wait + the slowest recogniser we accept
+PRODUCTION_PORT = 31121
+ISOLATED_PORT = 31221       # where `serve` and `measure` go by default: never the live gateway
 ENDPOINT_MARGIN_S = 1.7    # what the tail keeps beyond the gateway's endpoint wait (`silence_ms`), so the gateway always ends the stream itself
 
 
@@ -48,13 +51,39 @@ def isolated_env(uri: str, work: Path, silence_ms: int = 800) -> dict:
     return env
 
 
-def serve(uri: str, port: int, work: Path, silence_ms: int) -> None:
-    from aiohttp import web
+def production_port() -> int:
+    """The port of the live STT gateway: a session opened there pauses the TV and writes real history (ticket #163)."""
+    return int(os.environ.get("AISIS_STT_PORT", PRODUCTION_PORT))
+
+
+def guard_port(port: int, allow_production: bool) -> int:
+    """`port` itself, unless it is the live gateway's and the caller did not say so with --allow-production."""
+    if port == production_port() and not allow_production:
+        raise SystemExit(f"refusing port {port}: it is the live STT gateway (a replay there pauses the TV and writes real history); "
+                         f"use the isolated gateway (default port {ISOLATED_PORT}) or pass --allow-production")
+    return port
+
+
+def guard_url(url: str, allow_production: bool) -> str:
+    """`url` itself, unless it names the live gateway's port (see guard_port) or a host other than this machine's loopback."""
+    parsed = urlparse(url)
+    if parsed.hostname not in {"127.0.0.1", "localhost", "::1"} and not allow_production:
+        raise SystemExit(f"refusing {url}: a replay goes to a gateway on this machine's loopback only (or pass --allow-production)")
+    guard_port(parsed.port or 80, allow_production)
+    return url
+
+
+def make_gateway(uri: str, work: Path, silence_ms: int):
+    """The isolated gateway: no TV pause, nothing archived, every file it writes under `work`."""
     import stt_wyoming
     env = isolated_env(uri, work, silence_ms)
     os.environ.update(env)
-    gateway = stt_wyoming.STTGateway(env=env, tv=None, archive=False)
-    web.run_app(gateway.app(), host="127.0.0.1", port=port, access_log=None)
+    return stt_wyoming.STTGateway(env=env, tv=None, archive=False)
+
+
+def serve(uri: str, port: int, work: Path, silence_ms: int) -> None:
+    from aiohttp import web
+    web.run_app(make_gateway(uri, work, silence_ms).app(), host="127.0.0.1", port=port, access_log=None)
 
 
 def read_pcm(path: Path) -> bytes:
@@ -193,11 +222,13 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_serve = sub.add_parser("serve")
     p_serve.add_argument("--uri", required=True)
-    p_serve.add_argument("--port", type=int, required=True)
+    p_serve.add_argument("--port", type=int, default=ISOLATED_PORT, help=f"default {ISOLATED_PORT}; the live gateway's port is refused")
+    p_serve.add_argument("--allow-production", action="store_true", help="accept the live gateway's port (a replay there pauses the TV and writes real history)")
     p_serve.add_argument("--work", default=None, help="throw-away directory (default: a fresh gw-* one under ~/asr-eval)")
     p_serve.add_argument("--silence-ms", type=int, default=800)
     p_measure = sub.add_parser("measure")
-    p_measure.add_argument("--url", required=True, help="ws://127.0.0.1:PORT/")
+    p_measure.add_argument("--url", default=f"ws://127.0.0.1:{ISOLATED_PORT}/", help="the isolated gateway (default); the live gateway's port is refused")
+    p_measure.add_argument("--allow-production", action="store_true", help="accept the live gateway's port (a replay there pauses the TV and writes real history)")
     p_measure.add_argument("--manifest", required=True)
     p_measure.add_argument("--out", required=True)
     p_measure.add_argument("--engine", required=True)
@@ -208,8 +239,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.cmd == "serve":
         work = Path(args.work) if args.work else default_work_dir(Path.home())
-        serve(args.uri, args.port, work, args.silence_ms)
+        serve(args.uri, guard_port(args.port, args.allow_production), work, args.silence_ms)
         return 0
+    guard_url(args.url, args.allow_production)
     print(json.dumps(asyncio.run(measure(args.url, Path(args.manifest), Path(args.out), args.limit, args.engine, args.filter, args.vad_gain, args.silence_ms))))
     return 0
 
