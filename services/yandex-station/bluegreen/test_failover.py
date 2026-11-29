@@ -188,6 +188,11 @@ class AsrComponentTest(unittest.TestCase):
         self.assertGreater(len(restarts), 1)   # restart_unit is mocked: its own cooldown is not in play, only the flap verdict could stop these
         self.assertNotIn("flapping", dog.trackers["asr"].detail)
 
+    def test_an_outage_after_a_long_healthy_stretch_is_restarted_not_labelled_a_crash_loop(self):
+        dog, restarts, alerts = self.run_asr([(True, "http 200")] * 3 + [(False, "http 503")] * 4)
+        self.assertGreater(len(restarts), 1)
+        self.assertNotIn("flapping", dog.trackers["asr"].detail)
+
     def test_a_crash_loop_alerts_instead_of_clearing_the_count(self):
         """Ticket #162: unreachable, 200, unreachable, 200, unreachable: the 200s used to reset the counter every time."""
         down, up = (False, "http 504"), (True, "http 200")
