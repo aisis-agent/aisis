@@ -16,6 +16,12 @@ question the speaker asked («Мне послышалось «включи св�
 new question (a stored second opinion or the quasar layer's no-op cue). `AISIS_CORRECTION=off|shadow|on` (default off). An accepted
 alternative is run here when this adapter owns its executor, handed to the overlay as route `rerun` when it announced support
 (`rerun: true` in the request) and the action is not risky, and otherwise asked for again («Скажите ещё раз: …»).
+
+The weighing layer (#277, weighing.py, spec 150 §6) runs after the dialog's own reply handling and before `consult`: it pools the readings of
+the stored alternatives and decides `answer` (a read-only reading spoken without a question), `confirm` (a doubtful act is asked about with the
+heard reading as the only alternative, #276) or leaves the turn to `consult`. `AISIS_INFORM=off|shadow|on` (default off): `shadow` writes
+`trace.weights` (and traces the question a `confirm` would ask) and speaks nothing; it needs `AISIS_CORRECTION` shadow or on for its evidence,
+and only `AISIS_CORRECTION=on` lets `on` speak.
 """
 from __future__ import annotations
 
@@ -40,6 +46,7 @@ import capabilities
 import clarify
 import correction
 import utterance_trace
+import weighing
 
 LOG = logging.getLogger("aisis.intent")
 
@@ -155,6 +162,7 @@ class IntentRouter:
     extra_dict_mode: str = "off"        # AISIS_EXTRA_DICT: off | shadow (log the extra confusables' candidates) | on (the engine decides with them)
     status_bare: str = "shadow"         # AISIS_STATUS_BARE: shadow (traced, declined; anything but `on`) | on: «кондиционер на втором этаже» alone is answered with the status
     clarify_mode: str = "on"            # AISIS_CLARIFY: on (a phrase nobody read gets the likeliest actions as a question) | off (only the line that says what was heard)
+    inform_mode: str = "off"            # AISIS_INFORM: off | shadow (weigh and trace, speak nothing) | on (answer read-only readings, confirm a doubtful act)
     home: clarify.Home | None = None    # the catalog and the one service call of a clarification option (clarify.HaHome over the adapter's ha-cli access)
     capabilities: capabilities.Capabilities | None = field(default=None, init=False)
     correction: correction.Correction | None = field(default=None, init=False)
@@ -444,10 +452,48 @@ class IntentRouter:
             step = engine.reply(key, text, now=now, via_quasar=via_quasar, probe=noop is not None)
             if step is not None:
                 return await self._dialog_route(key, step, via_quasar, rerun)
+        woven = await self._weigh(key, text, via_quasar, noop) if self.inform_mode != "off" and self.correction_mode in ("shadow", "on") else None
+        if woven is not None:
+            return woven
         offer = engine.consult(key, text, now=now, via_quasar=via_quasar, noop=noop) if self.correction_mode in ("shadow", "on") else None
         if offer is None or offer.shadow:
             return None
         return Route("reply", offer.say, listen=offer.listen, intent="repair.give_up" if offer.outcome else "repair.ask", source="correction")
+
+    async def _weigh(self, key: str, text: str, via_quasar: bool, noop: dict[str, Any] | None) -> Route | None:
+        """The weighing layer for the turn (§6.5): traces the verdict; in mode `on` speaks the read-only answer or asks the self-confirmation.
+        None: the normal route and `consult` carry on. Nothing here runs an action: an answer is a state read, a confirmation waits for a «да»."""
+        engine = self.correction
+        now = self.monotonic()
+        nbest, _payload = engine.stored(key, text, now)
+        verdict = weighing.weigh(text, nbest, lambda heard: self.classify(heard, fallback=False), engine.policy)
+        if verdict.regime == weighing.NONE:
+            return None
+        utterance_trace.note(weights={**verdict.as_trace(), "mode": self.inform_mode})
+        top = verdict.top
+        if verdict.regime not in (weighing.ANSWER, weighing.CONFIRM) or top is None or noop is not None:
+            return None
+        speaks = self.inform_mode == "on" and self.correction_mode == "on"
+        if verdict.regime == weighing.CONFIRM:
+            question = correction.shown(clarify.ask_form(top.text))
+            offer = engine.confirm_heard(key, top.text, f"{question[:1].upper()}{question[1:]}?", now=now, via_quasar=via_quasar, risky=top.risky,
+                                         reason=verdict.reason, shadow=not speaks)
+            if offer is None:
+                return None
+            if offer.shadow:
+                utterance_trace.note(weights={**verdict.as_trace(), "mode": self.inform_mode, "question": offer.say})   # the later consult rewrites trace.correction
+                return None
+            return Route("reply", offer.say, listen=offer.listen, intent="repair.give_up" if offer.outcome else "repair.ask", source="correction")
+        primary = self.classify(text, fallback=False)
+        if not speaks or correction.action_key(primary) == top.key or engine.vetoed(text, nbest) \
+                or not self.executable(top.decision, via_quasar=via_quasar, station=key):
+            return None   # the normal route already answers the primary reading; a hook's own volume or a quasar-owned reading is not ours
+        route = await self._run_decision(key, top.text, top.decision, via_quasar)
+        if route.kind != "reply":
+            return None
+        engine.close(key)
+        utterance_trace.note(**self.trace_fields(top.decision))
+        return route
 
     async def _dialog_route(self, station: str, step: correction.Step, via_quasar: bool, rerun: bool) -> Route:
         if step.end:   # «отмена»: nothing happens; the overlay closes its dialog, a turn answers with nothing
