@@ -16,6 +16,7 @@ from second_opinion import Opinion, SecondOpinion
 ENGINE = "/opt/engines/onnx-asr/bin/python"
 ON = {"AISIS_HYP_ENABLED": "1", "AISIS_HYP_PYTHON": ENGINE}
 PCM = b"\x01\x00" * 16000
+PCM48 = b"\x02\x00" * 16000 * 3      # one second at the live stream's 48 kHz
 
 
 class Clock:
@@ -124,10 +125,40 @@ class Decoding(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(core.GigaCtc.instances[0].decodes, [(len(PCM), 16000)])
         await so.close()
 
-    async def test_other_rates_are_skipped_the_worker_decodes_16_khz_only(self):
+    async def test_the_live_stream_rate_is_decimated_to_the_worker_rate(self):
+        """The station streams 48 kHz PCM (gateway journal: `stt_init rate=48000`, 366 of 403 sessions); the worker decodes 16 kHz
+        only. Until 2026-11-29 every live utterance was skipped here, so the 37 stored clip_hypotheses rows are all spotter
+        uploads and the second opinion never ran beside Whisper (UB-293)."""
         so, core = make()
-        self.assertIsNone(so.begin(PCM, 48000))
+        task = so.begin(PCM48, 48000)
+        self.assertIsNotNone(task)
+        await so.resolve(task, "включи свет", 500)
+        self.assertEqual(core.GigaCtc.instances[0].decodes, [(len(PCM48) // 3, 16000)])
+        await so.close()
+
+    async def test_a_rate_that_is_not_a_whole_multiple_stays_skipped(self):
+        so, core = make()
+        self.assertIsNone(so.begin(PCM, 44100))
         self.assertEqual(core.GigaCtc.instances, [])
+
+    def test_decimation_keeps_the_band_and_drops_what_is_above_the_new_nyquist(self):
+        import array
+        import math
+        import second_opinion
+
+        def tone(freq):
+            return array.array("h", (int(6000 * math.sin(2 * math.pi * freq * n / 48000)) for n in range(48000))).tobytes()
+
+        kept = second_opinion.decimate(tone(440), 3)               # 1 s of 440 Hz at 48 kHz
+        self.assertEqual(len(kept), 16000 * 2)   # 16 kHz for one second, int16 mono
+        samples = array.array("h"); samples.frombytes(kept)
+        crossings = sum(1 for a, b in zip(samples, samples[1:]) if a <= 0 < b)
+        self.assertAlmostEqual(crossings, 440, delta=8, msg="the tone is still 440 Hz at 16 kHz")
+        edge = 8 * 3   # the filter's own length at each end, where the convolution is a partial sum
+        dropped = array.array("h"); dropped.frombytes(second_opinion.decimate(tone(12000), 3))   # above the new Nyquist
+        self.assertLess(max(abs(v) for v in dropped[edge:-edge]), 6000 * 0.03, "an out-of-band tone is attenuated, not aliased onto a speech frequency")
+
+
 
     async def test_one_worker_serves_every_utterance_and_starts_lazily(self):
         so, core = make()

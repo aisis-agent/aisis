@@ -34,8 +34,8 @@ DEFAULT_MODEL = "gigaam-v3-ctc"
 DEFAULT_THREADS = 4
 DEFAULT_WAIT_MS = 300
 RESTART_BACKOFF_S = 30.0    # a worker (re)start is attempted at most this often: a model that cannot load must not be retried per utterance
+WORKER_RATE = 16000         # giga_worker.py decodes 16 kHz only; the station's live streams are 48 kHz (the gateway journal's stt_init), so begin() decimates them
 WAIT_MAX_WORDS = 8          # only a short, command-shaped utterance is worth holding its final for
-WORKER_RATE = 16000         # giga_worker.py decodes 16 kHz only; the station streams 16 kHz
 MAX_OUTSTANDING = 8         # decodes and scorings in flight at once; the worker is serial, so more than this means it is stalled
 TASK_TTL_S = 20.0           # a decode or scoring still running this long after it began is cancelled: it holds its audio, and a worker start that hangs holds the start lock
 _TRUE = ("1", "true", "yes", "on")
@@ -64,6 +64,25 @@ def load_core():
     """The stt-cli core's pieces the glue uses; ImportError when the pinned core is not installed in this environment."""
     from stt_cli.hypotheses import confusables, giga
     return SimpleNamespace(GigaCtc=giga.GigaCtc, confusables=confusables.load())
+
+
+def decimate(pcm: bytes, factor: int) -> bytes | None:
+    """16 kHz s16le for `pcm` at 16·`factor` kHz: a windowed-sinc FIR low-pass then every `factor`-th sample, so the worker hears
+    the band it was measured on and nothing aliases onto it. None when numpy is missing (the opinion is skipped, as before)."""
+    try:
+        import numpy as np
+    except ImportError:
+        return None
+    samples = np.frombuffer(pcm, dtype="<i2").astype(np.float64)
+    if not len(samples):
+        return b""
+    taps = 24 * factor + 1
+    cut = 0.9 / (2.0 * factor)                       # cycles per input sample: a little under the output's Nyquist
+    n = np.arange(taps) - (taps - 1) / 2
+    kernel = np.sinc(2.0 * cut * n) * 2.0 * cut * np.blackman(taps)
+    out = np.convolve(samples, kernel, mode="full")[(taps - 1) // 2::factor][: len(samples) // factor]
+    return np.clip(out, -32768, 32767).astype("<i2").tobytes()
+
 
 
 def default_engine_python(env) -> str | None:
@@ -200,15 +219,22 @@ class SecondOpinion:
     # --- the request path -------------------------------------------------------------------------------------------
 
     def begin(self, pcm, rate):
-        """Start decoding `pcm` now; the awaitable for `resolve`. None when the feature is off or the audio is not 16 kHz (the worker's only rate)."""
-        if not self.enabled or self._closed or rate != WORKER_RATE:
+        """Start decoding `pcm` now; the awaitable for `resolve`. None when the feature is off or the audio is not at the worker's
+        rate or a whole multiple of it: 48 kHz (the live stream) is decimated to 16 kHz, any other rate is skipped."""
+        if not self.enabled or self._closed:
             return None
+        if rate != WORKER_RATE:
+            if rate % WORKER_RATE:
+                return None
+            pcm = decimate(pcm, rate // WORKER_RATE)
+            if pcm is None:
+                return None
         if len(self._tasks) >= MAX_OUTSTANDING:
             LOG.warning("hyp_busy outstanding=%d", len(self._tasks))
             refused = asyncio.get_running_loop().create_future()
             refused.set_result(_Decoding(None, None, "busy"))
             return refused
-        return self._track(self._decode(pcm, rate))
+        return self._track(self._decode(pcm, WORKER_RATE if rate != WORKER_RATE else rate))
 
     def _track(self, coroutine):
         """Run `coroutine` as one counted job: close() cancels it, and so does TASK_TTL_S after it began."""
