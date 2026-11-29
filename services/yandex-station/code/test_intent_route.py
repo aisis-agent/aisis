@@ -189,6 +189,28 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         ask = await r.route("st", "Громкость.")
         self.assertEqual((ask.kind, ask.text, ask.listen), ("reply", "Какую громкость поставить?", True))
 
+    async def test_a_like_is_answered_before_the_quasar_layer_can_play_a_band_called_like(self):
+        """2026-11-23 11:36 «Поставь лайк.» started the artist «Лайк»: the quasar layer read «поставь <название>». The hook answers first."""
+        r = router()
+        for text in ("Поставь лайк.", "поставь дизлайк", "лайкни"):
+            with self.subTest(text=text):
+                hook = await r.route("quasar", text, phase="pre", via_quasar=True)
+                self.assertEqual((hook.kind, hook.text), ("reply", "Лайки я пока не умею."))
+        for text in ("включи группу Лайк", "не ставь лайк"):
+            with self.subTest(text=text):
+                self.assertNotEqual((await r.route("quasar", text, phase="pre", via_quasar=True)).text, "Лайки я пока не умею.")
+
+    async def test_the_stop_word_is_the_media_stop_of_the_quasar_layer_and_the_noise_it_became_is_only_asked_about(self):
+        """The owner's «Хватит» (2026-11-28 20:13) was heard as «Пальцы.»; heard right it is the stop word: the grammar reads it as the media stop
+        (a key the quasar layer runs, no device action), while what it became is a catch-all question and never an action."""
+        r = router()
+        for text in ("Хватит.", "хватит", "Алиса, хватит", "Стоп.", "хватит музыку"):
+            with self.subTest(text=text):
+                decision = r.classify(text, fallback=False)
+                self.assertEqual((decision.intent, decision.tier, (decision.action or {}).get("args")), ("media.stop", "execute", {"key": "stop"}))
+        noise = r.classify("Пальцы.")
+        self.assertEqual((noise.intent, noise.tier), ("asr.garbage_short", "reprompt"))   # what the owner's «Хватит» became: asked about, never run
+
     async def test_reprompt_is_said_once_a_minute_per_station(self):
         clock = iter([100.0, 110.0, 170.0, 100.0])
         r = router(monotonic=lambda: next(clock))

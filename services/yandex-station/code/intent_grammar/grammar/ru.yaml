@@ -279,6 +279,16 @@ intents:
       - "(напиши|отправь|пошли) _ (смс|сообщение|письмо) ..."
     reply: {kind: canned, say: ["Звонить и писать сообщения я пока не умею."]}
     examples: ["позвони маме", "напиши смс", "отправь сообщение Ивану привет"]
+  # «Поставь лайк» is a request to like the track that plays (a stock-Alice command). The quasar layer read it as «включи <название>» and played the
+  # artist «Лайк» (2026-11-23 11:36): a line is said instead, and nothing plays.
+  - id: refuse.like
+    tier: canned
+    phase: pre
+    labels: [unsupported, LIKE]
+    patterns: ["(поставь|поставить|ставь|поставьте) (лайк|лайки|дизлайк|дизлайки)", "(лайкни|дизлайкни)"]
+    reply: {kind: canned, say: ["Лайки я пока не умею."]}
+    examples: ["поставь лайк", "поставь дизлайк", "лайкни"]
+    negatives: ["включи группу Лайк", "не ставь лайк", "поставь лайк синема"]
 
   # ── incomplete or garbled speech: never «повтори», always the likeliest actions or what was heard (clarify.py, #307) ──
   - id: asr.dangling_verb
