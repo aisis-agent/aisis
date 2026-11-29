@@ -111,6 +111,16 @@ class ClassifyTests(unittest.TestCase):
         self.assertIsNone(self.intent("расскажи шутку"))                              # a request for the brain
         self.assertEqual(self.intent("закрой шторы"), "refuse.unknown_device")
 
+    def test_the_reprompt_catch_all_leaves_talk_that_is_speech_to_the_brain_or_to_nobody(self):
+        """Short real speech is no recognition failure (ticket #130): talk to a pet, a topic request, a spoken reaction to the last answer."""
+        for text in ("Так, успокойся, ты царапаешься.", "Продолжай про фотосессию.", "нет не то", "а попроще", "ну не знаю", "подожди подожди",
+                     "другой вариант", "хм ладно"):
+            with self.subTest(text=text):
+                self.assertIsNone(self.intent(text))
+        for text in ("голи со спортом", "Я лисен.", "Алиса Танер из Танбекс."):   # words with no meaning still get the reprompt
+            with self.subTest(text=text):
+                self.assertEqual(self.intent(text), "asr.garbage_short")
+
     def test_pre_phase_keeps_to_what_may_answer_before_the_quasar_layer(self):
         self.assertEqual(self.intent("который час", "pre"), "time.now")
         self.assertEqual(self.intent("поставь таймер на пять минут", "pre"), "timer.set")

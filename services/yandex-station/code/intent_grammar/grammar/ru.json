@@ -603,6 +603,10 @@
     "tier": "reprompt"
    },
    {
+    "examples": [
+     "голи со спортом",
+     "я лисен"
+    ],
     "guards": [
      "not_question",
      "not_has:chat_markers",
@@ -615,6 +619,12 @@
      "YES_NO"
     ],
     "max_tokens": 3,
+    "negatives": [
+     "продолжай про фотосессию",
+     "нет не то",
+     "а попроще",
+     "успокойся ты царапаешься"
+    ],
     "note": "The reply is built by the router (clarify.py): the likeliest action as a question, else what was heard and the kinds of action of this home.",
     "patterns": [
      "..."
@@ -2840,7 +2850,26 @@
     "анекдот",
     "шутку",
     "сказку",
-    "стих*"
+    "стих*",
+    "про",
+    "об",
+    "обо",
+    "успокойся",
+    "угомонись",
+    "ты",
+    "кис*",
+    "котик*",
+    "собак*",
+    "нет",
+    "знаю",
+    "ладно",
+    "хм",
+    "подожди",
+    "другой",
+    "другое",
+    "другую",
+    "попроще",
+    "иначе"
    ],
    "cmd_verbs": [
     "=включи",
@@ -3266,5 +3295,5 @@
   "locale": "ru",
   "version": 1
  },
- "source_sha256": "563e267ddcf1de937596617429627e2785c6d7aaf7a73cbcc06426dbf562c164"
+ "source_sha256": "9f4839b45ff3b797df5ba5060fe38f498c9a1ae3259b66252720fa490911e787"
 }

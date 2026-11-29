@@ -18,9 +18,13 @@ lexicon:
   question_words: [что, какой, какая, какое, какие, каков, сколько, почему, зачем, когда, где, как, кто, ли, откуда, куда]
   connectors: [и, потом, затем, а потом]
   typo_vocabulary: [включи, выключи, включай, выключай, погромче, потише, пауза, продолжи, пожалуйста]
-  # Words that make a short unmatched utterance a real request for the brain, never a reprompt.
+  # Words that make a short unmatched utterance real speech for the brain (or for nobody), never a reprompt: requests of the brain's,
+  # a topic («про фотосессию»), words to a pet or a third person («успокойся», «ты ...»), and the spoken reaction to the last answer
+  # («нет не то», «а попроще», «ну не знаю», «подожди»). The reprompt stays for words with no meaning at all (ticket #130).
   chat_markers: [расскажи, объясни, посоветуй, придумай, напиши, переведи, помоги, можешь, умеешь, знаешь, хочу, давай,
-                 скучно, устал*, анекдот, шутку, сказку, стих*]
+                 скучно, устал*, анекдот, шутку, сказку, стих*,
+                 про, об, обо, успокойся, угомонись, ты, кис*, котик*, собак*,
+                 нет, знаю, ладно, хм, подожди, другой, другое, другую, попроще, иначе]
   # Heads of a lookup request («курс доллара», «столица Австралии»): short, no question word, the brain's.
   lookup_nouns: [курс*, столиц*, население, цен*, стоимост*, рецепт*, значени*, определени*, формул*, биографи*, возраст*, расстояни*, высот*,
                  новост*, скор*, счет, результат*, расписани*]
@@ -299,6 +303,8 @@ intents:
     guards: [not_question, "not_has:chat_markers", "not_has:lookup_nouns"]
     patterns: ["..."]
     note: "The reply is built by the router (clarify.py): the likeliest action as a question, else what was heard and the kinds of action of this home."
+    examples: ["голи со спортом", "я лисен"]
+    negatives: ["продолжай про фотосессию", "нет не то", "а попроще", "успокойся ты царапаешься"]
 
   - id: refuse.unknown_device
     tier: canned
