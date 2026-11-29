@@ -51,6 +51,7 @@ VOLUME_REPEAT = "Последним была смена громкости, по
 NOTHING_PLAYING = "Сейчас ничего не играет."   # a media key the quasar layer tried first and found no player for; the brain's «Повтори?» is not an answer
 IDLE_KEYS = frozenset(("next", "previous", "pause", "resume"))   # a stop keeps its old path: the brain's «Молчу.» fits it
 TIMER_CANCEL_REMINDER_HINT = "Таймеров нет, есть напоминание. Чтобы отменить его, скажи: отмени напоминание."
+UNKNOWN_DEVICE = "refuse.unknown_device"
 
 MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря")
 WEEKDAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
@@ -396,6 +397,9 @@ class IntentRouter:
                 if decision is not None and decision.tier == "clarify":
                     self.pending[station] = (text, self.monotonic())
                 if route.kind == "none" and self._guessable(decision, phase, via_quasar, station):
+                    route = await self._clarify(station, key, text, floor=clarify.ASK_AT, always=False) or route
+                elif decision is not None and decision.intent == UNKNOWN_DEVICE and route.kind == "reply" and self._guessable(None, phase, via_quasar, station):
+                    # the refusal says the home lacks the device; when the catalog has a name that close to the heard one the quasar layer missed it
                     route = await self._clarify(station, key, text, floor=clarify.ASK_AT, always=False) or route
                 elif route.kind != "none" and decision is not None and decision.tier in ("execute", "query"):
                     self.clarifier.remember(station, text)

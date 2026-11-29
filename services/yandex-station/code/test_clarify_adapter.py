@@ -103,6 +103,33 @@ class IncidentTests(ClarifyCase):
         self.assertNotIn("повтор", said.lower())
 
 
+class UnknownDeviceTests(ClarifyCase):
+    """The recorded one (2026-11-29, 01:59): «Выключи ультралампу.» after «Включи ультра лампу.» worked. The quasar layer did not match the glued
+    name and the grammar's catch-all answered «Такого устройства я не знаю.» about a lamp that is in the catalog."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.fake.states["light.studio_ultra_lamp"] = ha_fakes.entity("light.studio_ultra_lamp", "on", friendly_name="Ультра лампа")
+
+    def off_calls(self):
+        return [call for call in self.fake.calls() if call[0].endswith("/turn_off")]
+
+    async def test_a_device_name_glued_together_is_asked_about_not_refused(self):
+        adapter = await self.adapter()
+        said, listen = await self.spoken(adapter, "Выключи ультралампу.")
+        self.assertEqual(said, "Выключить ультра лампу?")
+        self.assertTrue(listen)
+        self.assertEqual(self.off_calls(), [])                 # nothing runs before the yes
+        await self.spoken(adapter, "да")
+        self.assertEqual(self.off_calls(), [("/api/services/light/turn_off", {"entity_id": "light.studio_ultra_lamp"})])
+
+    async def test_a_device_the_home_does_not_have_is_still_refused(self):
+        adapter = await self.adapter()
+        said, _ = await self.spoken(adapter, "Выключи вытяжку.")
+        self.assertEqual(said, "Такого устройства я не знаю.")
+        self.assertEqual(self.off_calls(), [])
+
+
 class NothingToOfferTests(ClarifyCase):
     async def test_the_brain_asking_to_repeat_becomes_what_was_heard_and_what_can_be_done(self):
         adapter = await self.adapter(brain="Повтори?")

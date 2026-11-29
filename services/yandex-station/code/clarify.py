@@ -224,6 +224,15 @@ class Words:
         return 0.8 if _close(kh, kw) or _close(stem(heard), stem(wanted)) else 0.0
 
 
+def unglue(words: Words, heard: Sequence[str], name: Sequence[str]) -> list[str]:
+    """The heard words with one that glues two neighbouring words of the device's name («ультралампу» for «ультра лампа») split into them."""
+    said: list[str] = []
+    for word in heard:
+        pair = next(((a, b) for a, b in zip(name, name[1:]) if len(word) >= 6 and words.score(word, a + b) >= 0.8), None)
+        said.extend(pair if pair else (word,))
+    return said
+
+
 def nearness(words: Words, heard: Sequence[str], phrase: Sequence[str], name: frozenset[str] = frozenset(),
              extra_cost: float = _EXTRA_CONTENT) -> tuple[float, bool]:
     """How much of `phrase` the heard words hold (prepositions count a third), less a little for each heard word of its own, and whether the
@@ -356,14 +365,15 @@ class Clarifier:
         for entity in entities:
             name = fold(entity.name)
             name_words = frozenset(tokens(name))
-            if self._room_conflict(heard, name_words):
+            said = unglue(self.words, heard, tokens(name))
+            if self._room_conflict(said, name_words):
                 continue
             for verb in _verbs(entity):
                 if not name and not verb.nameless:
                     continue   # a device whose name nobody can say is only ever «the one that plays»
                 best = 0.0
                 for template in verb.phrases:
-                    score, missing = nearness(self.words, heard, tokens(template.format(n=name)), name_words)
+                    score, missing = nearness(self.words, said, tokens(template.format(n=name)), name_words)
                     if missing and not verb.nameless:
                         continue
                     best = max(best, score - (_NAME_MISSING if missing else 0.0))
