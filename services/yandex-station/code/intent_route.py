@@ -242,6 +242,8 @@ class IntentRouter:
             return via_quasar
         if executor == "music.play":
             return not (action.get("args") or {}).get("query") and self.skills is not None
+        if executor == "media.key":   # the container runs the key itself; one that reached the turn found no player (`_execute` says so)
+            return not via_quasar and (action.get("args") or {}).get("key") in IDLE_KEYS and not (station and self.asked_a_question(station))
         if executor not in ADAPTER_EXECUTORS:
             return False
         if executor == "ha.climate_status" and (action.get("args") or {}).get("bare") and self.status_bare != "on":
@@ -642,21 +644,16 @@ class IntentRouter:
                 return NONE
             return Route("reply", line, listen=tier == "clarify", intent=intent, source="grammar")
         if not self.executable(decision, via_quasar=via_quasar, station=station):
-            return self._declined(decision, idle_ok=not via_quasar and not self.asked_a_question(station))   # «дальше» after the brain's question continues its story
+            return self._declined(decision)
         return await self._execute(station, decision, via_quasar)
 
-    def _declined(self, decision: Decision, idle_ok: bool = False) -> Route:
+    def _declined(self, decision: Decision) -> Route:
         """A decision the adapter does not run. Unconfigured timers still answer honestly instead of leaving the brain to
-        pretend; a media key that reached the turn was tried by the quasar layer first and found nothing playing; everything
-        else is the old path's (quasar container, brain)."""
-        action = decision.action or {}
-        executor = action.get("executor") or ""
+        pretend; everything else is the old path's (quasar container, brain)."""
+        executor = (decision.action or {}).get("executor") or ""
         if executor.startswith(TIMER_PREFIXES) and self.timers is None and decision.tier in ("execute", "query") \
                 and not decision.fuzzy:
             return Route("reply", TIMERS_OFF, intent=decision.intent, source="grammar")
-        if executor == "media.key" and idle_ok and decision.tier == "execute" and not decision.fuzzy \
-                and (action.get("args") or {}).get("key") in IDLE_KEYS:
-            return Route("reply", NOTHING_PLAYING, intent=decision.intent, source="grammar")
         return NONE
 
     def allow_reprompt(self, station: str) -> bool:
@@ -698,6 +695,8 @@ class IntentRouter:
             return Route("volume", volume=volume_from(decision), intent=intent, source="grammar")
         if executor == "dialog.end":
             return Route("dialog_end", intent=intent, source="grammar")
+        if executor == "media.key":
+            return Route("reply", NOTHING_PLAYING, intent=intent, source="grammar")
         text = await self._adapter_executor(station, decision, executor, args)
         if text is None:
             return NONE

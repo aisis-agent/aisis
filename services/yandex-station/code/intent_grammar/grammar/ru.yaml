@@ -163,8 +163,9 @@ intents:
     labels: [GREETING, smalltalk]
     patterns:
       - "(привет)? (как дела|как ты|как жизнь|как поживаешь|как настроение|как оно|как сама|как сам|что нового)"
+      - "(привет)? как (у тебя|у вас|твои|ваши|тебе)? дела (у тебя|у вас)?"
     reply: {kind: canned, say: ["Хорошо, спасибо. А у тебя?", "Отлично. Чем помочь?"]}
-    examples: ["Алиса, как дела?", "Как ты?", "Привет, как дела"]
+    examples: ["Алиса, как дела?", "Как ты?", "Привет, как дела", "как у тебя дела", "как твои дела", "как тебе дела"]
   - id: dialog.thanks
     tier: canned
     phase: pre
@@ -545,7 +546,7 @@ intents:
     labels: [VOLUME, volume, volume_partial]
     slots:
       level: {type: number, range: [0, 10]}
-    patterns: ["{set_verb}? (громкост*|звук) (на|до)? {level}", "{level} громкость", "громкость (на|в)? {level}"]
+    patterns: ["{set_verb}? (громкост*|~громкость|звук) (на|до)? {level}", "{level} громкость", "громкость (на|в)? {level}"]
     action: {executor: speaker.volume, args: {level: "$level"}}
     reply: {kind: earcon}
     examples:
