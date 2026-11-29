@@ -97,6 +97,29 @@ class MusicAnyTests(unittest.TestCase):
                 mock.patch.object(music_airplay, "_save_last"):
             self.assertEqual(music_airplay.music_any(), {"ok": False, "err": "empty_library"})
 
+    def test_speaker_is_resolved_once_and_no_cache_key_is_touched(self):
+        """#97: music_any hands its resolved player to the shuffle; a shuffle start has no cache key to drop."""
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                def play(pid, media):
+                    if fail:
+                        raise music_airplay.MaError("boom")
+                with mock.patch.object(music_airplay, "_player_id", return_value="speaker") as player_id, \
+                        mock.patch.object(music_airplay, "_receiver_session", return_value=None), \
+                        mock.patch.object(music_airplay, "_ma_player_state", return_value="idle"), \
+                        mock.patch.object(music_airplay, "ma_call", return_value=[{"uri": "library://track/1", "name": "Hero"}]), \
+                        mock.patch.object(music_airplay, "_play_media", side_effect=play), \
+                        mock.patch.object(music_airplay, "_save_last"), \
+                        mock.patch.object(music_airplay, "_cache_get") as cache_get, \
+                        mock.patch.object(music_airplay, "_cache_put") as cache_put, \
+                        mock.patch.object(music_airplay, "_cache_drop") as cache_drop:
+                    result = music_airplay.music_any()
+                self.assertEqual(result["ok"], not fail)
+                player_id.assert_called_once()
+                cache_get.assert_not_called()
+                cache_put.assert_not_called()
+                cache_drop.assert_not_called()
+
 
 class AdapterRoutingTests(unittest.TestCase):
     def setUp(self):
