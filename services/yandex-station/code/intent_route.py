@@ -48,6 +48,8 @@ REPROMPT_COOLDOWN_S = 60.0     # the «what was heard, what can be asked for» l
 TIMERS_OFF = "Таймеры и будильники я пока не умею."
 UNSUPPORTED_TEXT = "Этого я пока не умею."              # the plain refusal of a command nobody implements (Jev)
 VOLUME_REPEAT = "Последним была смена громкости, повторять нечего."   # «повтори» after a volume change the overlay ran: the line from before is not what is meant
+NOTHING_PLAYING = "Сейчас ничего не играет."   # a media key the quasar layer tried first and found no player for; the brain's «Повтори?» is not an answer
+IDLE_KEYS = frozenset(("next", "previous", "pause", "resume"))   # a stop keeps its old path: the brain's «Молчу.» fits it
 TIMER_CANCEL_REMINDER_HINT = "Таймеров нет, есть напоминание. Чтобы отменить его, скажи: отмени напоминание."
 
 MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря")
@@ -614,16 +616,21 @@ class IntentRouter:
                 return NONE
             return Route("reply", line, listen=tier == "clarify", intent=intent, source="grammar")
         if not self.executable(decision, via_quasar=via_quasar, station=station):
-            return self._declined(decision)
+            return self._declined(decision, idle_ok=not via_quasar and not self.asked_a_question(station))   # «дальше» after the brain's question continues its story
         return await self._execute(station, decision, via_quasar)
 
-    def _declined(self, decision: Decision) -> Route:
+    def _declined(self, decision: Decision, idle_ok: bool = False) -> Route:
         """A decision the adapter does not run. Unconfigured timers still answer honestly instead of leaving the brain to
-        pretend; everything else is the old path's (quasar container, brain)."""
-        executor = (decision.action or {}).get("executor") or ""
+        pretend; a media key that reached the turn was tried by the quasar layer first and found nothing playing; everything
+        else is the old path's (quasar container, brain)."""
+        action = decision.action or {}
+        executor = action.get("executor") or ""
         if executor.startswith(TIMER_PREFIXES) and self.timers is None and decision.tier in ("execute", "query") \
                 and not decision.fuzzy:
             return Route("reply", TIMERS_OFF, intent=decision.intent, source="grammar")
+        if executor == "media.key" and idle_ok and decision.tier == "execute" and not decision.fuzzy \
+                and (action.get("args") or {}).get("key") in IDLE_KEYS:
+            return Route("reply", NOTHING_PLAYING, intent=decision.intent, source="grammar")
         return NONE
 
     def allow_reprompt(self, station: str) -> bool:

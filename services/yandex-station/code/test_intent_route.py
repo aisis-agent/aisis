@@ -541,6 +541,18 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         got = await r.route("quasar", "чайник", phase="pre", via_quasar=True, rerun=True, device="st")
         self.assertEqual(got.kind, "none")
 
+    async def test_a_media_key_the_quasar_layer_left_to_the_turn_says_nothing_plays(self):
+        """The quasar media handler answers «idle» and the turn used to end in the brain's «Повтори?» (ticket #300)."""
+        r = router()
+        for text in ("Предыдущий трек.", "дальше", "пауза", "продолжи"):
+            with self.subTest(text=text):
+                got = await r.route("st", text)
+                self.assertEqual((got.kind, got.text), ("reply", intent_route.NOTHING_PLAYING))
+        self.assertEqual((await r.route("st", "стоп")).kind, "none")                  # a stop keeps its old path
+        self.assertEqual((await r.route("quasar", "дальше", phase="pre", via_quasar=True)).kind, "none")   # the container tries first
+        r.note_reply("st", "Рассказать подробнее?", brain=True)
+        self.assertEqual((await r.route("st", "дальше")).kind, "none")                # «дальше» answers the brain's question: its story goes on
+
     async def test_timers_alarms_and_the_off_state(self):
         timers = FakeTimers()
         r = router(timers=timers)
