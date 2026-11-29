@@ -374,6 +374,57 @@ class RestartSanity(Base):
         self.assertFalse(w.up)
         self.assertEqual(self.config.read_text(), CONFIG_TEXT.replace('"enabled": true', '"enabled": false'))
 
+    def test_corrupt_config_without_template_is_left_in_place(self):
+        self.config.write_text("{not json")
+        w = self.started()  # must not raise
+        self.assertFalse(w.up)
+        self.assertTrue(w.hold)
+        self.step(w, 5)  # steady state over the unreadable file must not crash either
+        self.assertEqual(self.config.read_text(), "{not json")
+        self.assertEqual(list(self.dir.glob("config.json.unusable-*")), [])
+
+    def test_invalid_template_leaves_config_in_place(self):
+        (self.dir / "config.json.healthy").write_text("{not json")
+        self.config.write_text("{also not json")
+        w = self.started()
+        self.assertTrue(w.hold)
+        self.assertEqual(self.config.read_text(), "{also not json")
+        self.assertEqual(list(self.dir.glob("config.json.unusable-*")), [])
+
+    def test_failed_marker_write_keeps_config_in_place(self):
+        self.started()
+        self.config.write_text("{not json")
+        w = self.watcher()
+        with mock.patch.object(w, "mark_own_down", side_effect=OSError("ENOSPC")), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(OSError):
+                w.start()
+        self.assertEqual(self.config.read_text(), "{not json")
+
+    def test_failed_restore_write_keeps_config_in_place(self):
+        self.started()
+        self.config.write_text("{not json")
+        w = self.watcher()
+        with mock.patch.object(bw, "atomic_write", side_effect=[None, OSError("ENOSPC")]), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(OSError):
+                w.start()
+        self.assertTrue(self.config.exists())
+        self.assertEqual(self.config.read_text(), "{not json")
+
+    def test_null_enabled_is_not_a_boolean(self):
+        with self.assertRaises(ValueError):
+            bw.config_enabled(b'{"enabled": null}')
+
+    def test_config_without_enabled_key_is_a_hold_and_never_touched(self):
+        no_key = CONFIG_TEXT.replace('"enabled": true,', "").replace('"enabled": true', '"x": 1')
+        self.assertNotIn("enabled", no_key)
+        self.config.write_text(no_key)
+        w = self.started()
+        self.step(w, 5)
+        self.assertFalse(w.up)
+        self.assertTrue(w.hold)
+        self.assertEqual(self.config.read_text(), no_key)
+        self.assertEqual(list(self.dir.glob("config.json.unusable-*")), [])
+
     def test_missing_config_and_template_refuses_to_start(self):
         self.config.unlink()
         with contextlib.redirect_stdout(io.StringIO()):

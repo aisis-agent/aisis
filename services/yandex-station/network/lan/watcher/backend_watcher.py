@@ -58,7 +58,10 @@ def parse_config(raw):
 
 
 def config_enabled(raw):
-    value = parse_config(raw).get("enabled")
+    parsed = parse_config(raw)
+    if "enabled" not in parsed:
+        return False  # the relay reads a missing key as enabled=false, so this is a DOWN nobody of ours wrote: a hold
+    value = parsed["enabled"]
     if not isinstance(value, bool):
         raise ValueError('"enabled" is not a boolean')
     return value
@@ -168,20 +171,33 @@ class Watcher:
             raise
         except (OSError, ValueError) as exc:
             log(f"config.json unusable ({exc.__class__.__name__}: {exc}); restoring DOWN from the healthy template")
-            aside = Path(self.config).with_name(f"{Path(self.config).name}.unusable-{time.strftime('%Y%m%d-%H%M%S')}")
             try:
-                Path(self.config).replace(aside)  # never silently discard the operator's file
-                log(f"kept the unusable file as {aside.name}")
-            except OSError as keep_exc:
-                log(f"could not keep the unusable file aside ({keep_exc}); restoring over it")
-            with open(self.template, "rb") as handle:
-                raw = with_enabled(handle.read(), False)
-            try:
-                self.mark_own_down(raw)  # the marker first: an unmarked DOWN would read as a manual hold after a crash
-            except OSError as exc:
-                log(f"cannot write the watcher marker ({exc}); not touching config.json")
-                raise
-            atomic_write(self.config, raw)
+                # read and validate the template BEFORE touching config.json: without a usable template there is
+                # nothing to restore, and moving the operator's file aside would leave the relay with no config
+                with open(self.template, "rb") as handle:
+                    raw = with_enabled(handle.read(), False)
+            except (OSError, ValueError) as tmpl_exc:
+                if not Path(self.config).exists():
+                    raise  # no config and nothing to restore it from: nothing for the relay to run on
+                log(f"no usable healthy template ({tmpl_exc.__class__.__name__}: {tmpl_exc}); leaving config.json in place, "
+                    "the relay fails closed to forwarding; manual hold until the file is fixed")
+                self.up = False
+                raw = None
+            if raw is not None:
+                # config.json must exist at every step: the marker first, a hard-linked copy of the operator's file,
+                # and only atomic_write's rename swaps the live file
+                try:
+                    self.mark_own_down(raw)  # an unmarked DOWN would read as a manual hold after a crash
+                except OSError as exc:
+                    log(f"cannot write the watcher marker ({exc}); not touching config.json")
+                    raise
+                aside = Path(self.config).with_name(f"{Path(self.config).name}.unusable-{time.strftime('%Y%m%d-%H%M%S')}")
+                try:
+                    os.link(self.config, aside)  # never silently discard the operator's file
+                    log(f"kept the unusable file as {aside.name}")
+                except OSError as keep_exc:
+                    log(f"could not keep the unusable file aside ({keep_exc}); restoring over it")
+                atomic_write(self.config, raw)
             self.up = False
         if self.up:
             self.clear_own_down()

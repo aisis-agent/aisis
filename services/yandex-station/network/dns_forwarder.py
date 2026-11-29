@@ -106,9 +106,14 @@ def override_response(packet,client_ip,cfg):
     return header+packet[12:end]+answer
 
 
-def recv_exact(sock,size):
+def recv_exact(sock,size,deadline=None,step=6):
+    """size bytes; with a monotonic deadline each recv is capped to what is left, so trickling cannot outlive it."""
     data=bytearray()
     while len(data)<size:
+        if deadline is not None:
+            left=deadline-time.monotonic()
+            if left<=0:raise TimeoutError('TCP DNS deadline exceeded')
+            sock.settimeout(min(step,left))
         part=sock.recv(size-len(data))
         if not part:raise ConnectionError('Truncated TCP DNS packet')
         data.extend(part)
@@ -207,11 +212,12 @@ class DNSTCP(socketserver.BaseRequestHandler):
             # Support multiple DNS messages per TCP connection, bounded to prevent starvation.
             for _ in range(20):
                 if time.monotonic()>deadline:return
-                size=struct.unpack('!H',recv_exact(self.request,2))[0]
+                size=struct.unpack('!H',recv_exact(self.request,2,deadline))[0]
                 if size<12:return
-                packet=recv_exact(self.request,size)
+                packet=recv_exact(self.request,size,deadline)
                 result=relay.resolve(packet,self.client_address[0],tcp=True)
                 if result is None:return
+                self.request.settimeout(6)
                 self.request.sendall(struct.pack('!H',len(result))+result)
         except (OSError,ValueError,ConnectionError):pass
         finally:relay.tcp_workers.release()

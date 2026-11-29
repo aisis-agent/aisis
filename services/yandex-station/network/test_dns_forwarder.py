@@ -131,4 +131,27 @@ class ForwardingTests(unittest.TestCase):
                 self.assertEqual(tcp.seen,payload)
             finally:udp.shutdown();tcp.shutdown()
 
+class DeadlineTests(unittest.TestCase):
+    def test_recv_exact_cannot_be_trickled_past_the_deadline(self):
+        clock=[100.0]
+        class Trickle:
+            timeouts=[]
+            def settimeout(self,value):self.timeouts.append(value)
+            def recv(self,n):
+                clock[0]+=5  # one byte every 5 s, always inside the per-recv timeout
+                return b'x'
+        sock=Trickle()
+        with patch.object(mod.time,'monotonic',side_effect=lambda:clock[0]):
+            with self.assertRaises(TimeoutError):
+                mod.recv_exact(sock,0xFFFF,deadline=130.0)
+        self.assertLess(clock[0],140,'must stop at the deadline, not after 65535 bytes')
+        self.assertTrue(all(t<=6 for t in sock.timeouts))
+        self.assertLessEqual(min(sock.timeouts),5.0,'the last recv is capped to the time left')
+
+    def test_recv_exact_without_deadline_is_unchanged(self):
+        class Chunks:
+            parts=[b'a',b'bc']
+            def recv(self,n):return self.parts.pop(0)
+        self.assertEqual(mod.recv_exact(Chunks(),3),b'abc')
+
 if __name__=='__main__':unittest.main()
