@@ -114,7 +114,7 @@ class Legacy:
         self.activations = 0
         self.settings = lambda: {"enabled": enabled}
 
-    def activation(self):
+    def activation(self, station=None):
         self.activations += 1
 
 

@@ -19,6 +19,9 @@ class RecordingTv:
     def __init__(self):
         self.stations = []
 
+    def settings(self):
+        return {"enabled": True}
+
     def activation(self, station=None):
         self.stations.append(station)
 
