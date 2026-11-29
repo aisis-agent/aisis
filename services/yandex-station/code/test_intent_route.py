@@ -18,6 +18,7 @@ from intent_grammar import backtest
 from intent_grammar.backtest import Row
 from ha_actions import HaActions
 import test_ha_actions as ha_fixtures
+from test_correction import Clock, FakeCore
 
 NOW = datetime(2026, 11, 16, 17, 5, tzinfo=timezone.utc)
 
@@ -627,6 +628,31 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(timers.calls, [("start", 600, "выключить грелку")] * 2)
         asked = await r.route("st", "напомни купить хлеб")                  # no time said: asking when is still right
         self.assertEqual((asked.intent, asked.text), ("reminder.help", "Скажи, когда напомнить. Например: напомни через десять минут выключить плиту."))
+
+    async def test_an_infinitive_with_a_time_is_offered_as_a_reminder_and_set_only_after_a_yes(self):
+        """2026-11-28 15:19: «Полить цветы через пять минут.» (the lost «напомни мне» in front) got the plant's status line."""
+        timers = FakeTimers()
+        r = router(timers=timers, correction_core=FakeCore(), monotonic=Clock())
+        asked = await r.route("st", "Полить цветы через пять минут.", phase="pre", via_quasar=True, device="dev")
+        self.assertEqual((asked.kind, asked.text, asked.listen, asked.context), ("reply", "Напомнить полить цветы через 5 минут?", True, True))
+        self.assertEqual(timers.calls, [])                      # nothing is set from a hearing that may be doubtful
+        done = await r.route("st", "да", via_quasar=True, device="dev")
+        self.assertEqual(done.kind, "reply")
+        self.assertEqual(timers.calls, [("start", 300, "полить цветы")])
+        self.assertIn("Напомню через 5 минут", done.text)
+
+    async def test_a_no_to_the_reminder_offer_sets_nothing(self):
+        timers = FakeTimers()
+        r = router(timers=timers, correction_core=FakeCore(), monotonic=Clock())
+        await r.route("st", "через час выпить таблетку", phase="pre", via_quasar=True, device="dev")
+        said = await r.route("st", "нет", via_quasar=True, device="dev")
+        self.assertEqual(timers.calls, [])
+        self.assertNotIn("Напомню", said.text)
+
+    async def test_no_reminder_is_offered_where_there_are_no_timers(self):
+        r = router(correction_core=FakeCore(), monotonic=Clock())
+        route = await r.route("st", "Полить цветы через пять минут.", phase="pre", via_quasar=True, device="dev")
+        self.assertEqual(route.kind, "none")
 
     async def test_a_mishearing_of_the_name_alone_is_no_garbled_request(self):
         """tg#30176: «Малис.» was answered «Не расслышал. Повтори, пожалуйста.» and the speaker's real request was lost."""

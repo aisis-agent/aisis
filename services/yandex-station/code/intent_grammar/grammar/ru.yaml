@@ -507,6 +507,24 @@ intents:
       - {say: "напомни выключить грелку через десять минут", slots: {duration: 600, what: "выключить грелку"}}
       - {say: "Напомню, выключить грелку через десять минут.", slots: {duration: 600, what: "выключить грелку"}}   # tg#30177: Whisper's «напомню» for «напомни»
       - {say: "через час напомни мне позвонить маме", slots: {duration: 3600, what: "позвонить маме"}}
+  # «Полить цветы через пять минут.» without «напомни»: an infinitive and a time is a reminder request whose first words may have been lost.
+  # Never set from this hearing: the router asks «Напомнить …?» and a spoken «да» runs the explicit phrase (intent_route `_offer_reminder`).
+  - id: reminder.offer
+    tier: confirm
+    phase: pre
+    labels: [timer, TIMER, reminder]
+    guards: [not_question]
+    slots:
+      duration: {type: duration}
+      what: {type: text, infinitive: true, no_time: true}
+    patterns:
+      - "{what} через {duration}"
+      - "через {duration} {what}"
+    action: {executor: reminder.offer, args: {seconds: "$duration", note: "$what"}}
+    examples:
+      - {say: "Полить цветы через пять минут.", slots: {duration: 300, what: "полить цветы"}}
+      - {say: "через час выпить таблетку", slots: {duration: 3600, what: "выпить таблетку"}}
+    negatives: ["включи свет через пять минут", "новости через пять минут", "как полить цветы через пять минут", "полить цветы", "двадцать минут через пять минут"]
 
   # ── volume ──────────────────────────────────────────────────────────────
   # Action args contract (executor speaker.volume): exactly one of `step` (+1/-1, relative), `level` (a plain number

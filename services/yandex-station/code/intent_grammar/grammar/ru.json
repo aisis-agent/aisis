@@ -1233,6 +1233,63 @@
    {
     "action": {
      "args": {
+      "note": "$what",
+      "seconds": "$duration"
+     },
+     "executor": "reminder.offer"
+    },
+    "examples": [
+     {
+      "say": "Полить цветы через пять минут.",
+      "slots": {
+       "duration": 300,
+       "what": "полить цветы"
+      }
+     },
+     {
+      "say": "через час выпить таблетку",
+      "slots": {
+       "duration": 3600,
+       "what": "выпить таблетку"
+      }
+     }
+    ],
+    "guards": [
+     "not_question"
+    ],
+    "id": "reminder.offer",
+    "labels": [
+     "timer",
+     "TIMER",
+     "reminder"
+    ],
+    "negatives": [
+     "включи свет через пять минут",
+     "новости через пять минут",
+     "как полить цветы через пять минут",
+     "полить цветы",
+     "двадцать минут через пять минут"
+    ],
+    "patterns": [
+     "{what} через {duration}",
+     "через {duration} {what}"
+    ],
+    "phase": "pre",
+    "slots": {
+     "duration": {
+      "type": "duration"
+     },
+     "what": {
+      "infinitive": true,
+      "no_time": true,
+      "type": "text"
+     }
+    },
+    "tier": "confirm"
+   },
+   {
+    "action": {
+     "args": {
       "step": 1
      },
      "executor": "speaker.volume"
@@ -3357,5 +3414,5 @@
   "locale": "ru",
   "version": 1
  },
- "source_sha256": "8b46199a9fa82d3d9dd60fabc22415bce20cf12cc4abf9f4351e76384f9f20d7"
+ "source_sha256": "a34bdc4b95a1e13a617c7b6d6d618a80f3decba2c2bf642776e70b52d266ebca"
 }

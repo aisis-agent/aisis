@@ -54,6 +54,7 @@ IDLE_KEYS = frozenset(("next", "previous", "pause", "resume"))   # a stop keeps 
 TIMER_CANCEL_REMINDER_HINT = "Таймеров нет, есть напоминание. Чтобы отменить его, скажи: отмени напоминание."
 UNKNOWN_DEVICE = "refuse.unknown_device"
 DANGLING_VERB = "asr.dangling_verb"
+REMINDER_OFFER = "reminder.offer"
 LIGHT_PERCENT_CHECK = "ha.light_percent_check"
 HOOK_BUDGET_S = 0.2            # the overlay gives the hook 250 ms: a read that is not done by then is left to the container
 
@@ -223,6 +224,8 @@ class IntentRouter:
             return all(self._clause_executable(part, station) for part in decision.parts)
         if decision.tier in ("drop", "canned", "reprompt", "clarify"):
             return True
+        if decision.intent == REMINDER_OFFER:   # a question about a reminder, never the reminder itself
+            return self.timers is not None and not decision.fuzzy
         if decision.tier == "confirm" or decision.fuzzy:
             return False
         return self._executes(decision, via_quasar, station)
@@ -563,6 +566,25 @@ class IntentRouter:
         utterance_trace.note(asked="clarify")
         return Route("reply", self.clarifier.short_question(options), listen=True, intent="clarify.which", source="correction")
 
+    async def _offer_reminder(self, key: str, decision: Decision, via_quasar: bool) -> Route:
+        """«Полить цветы через пять минут» (an infinitive and a time, no «напомни»): the reminder as a yes/no question. A timer is never started
+        from this hearing: the first words of a request can be lost, and a phrase that is not a request would start a timer nobody asked for.
+        A spoken «да» runs the explicit phrase («напомни полить цветы через 5 минут») through the normal route. NONE: no timers, a guess, no dialog."""
+        if self.timers is None or decision.fuzzy:
+            return NONE
+        engine = self._engine()
+        if engine is None:
+            return NONE
+        seconds, note = decision.slots["duration"], decision.slots["what"]
+        when = duration_accusative(int(seconds))
+        option = clarify.Option(phrase=f"напомни {note} через {when}", ask=f"напомнить {note} через {when}", score=1.0, source="grammar",
+                                detail=REMINDER_OFFER, says=(f"напомни {note} через {when}",))
+        offer = engine.ask(key, decision.text, [option], clarify.Clarifier.question([option]), now=self.monotonic(), via_quasar=via_quasar)
+        if offer is None:
+            return NONE
+        utterance_trace.note(asked="clarify")
+        return Route("reply", offer.say, listen=True, intent=REMINDER_OFFER, source="correction")
+
     async def _clarify(self, station: str, key: str | None, text: str, *, floor: float, always: bool, cooldown: bool = False,
                        intent: str = "clarify.nothing", via_quasar: bool = False) -> Route | None:
         """The likeliest actions for a phrase nobody read as ONE short question (dialog opened, microphone kept open), or, when there is none and
@@ -636,6 +658,8 @@ class IntentRouter:
         intent = decision.intent
         if tier == "drop":
             return Route("silent", intent=intent, source="grammar")
+        if intent == REMINDER_OFFER:
+            return await self._offer_reminder(station, decision, via_quasar)
         if tier in ("canned", "reprompt", "clarify"):
             if tier == "reprompt":   # nothing was read: the likeliest actions as a question, else what was heard and what can be asked for
                 return await self._clarify(station, station, decision.text, floor=clarify.FALLBACK_AT, always=True, cooldown=True, intent=intent) or NONE
