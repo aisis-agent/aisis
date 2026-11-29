@@ -58,7 +58,10 @@ def parse_config(raw):
 
 
 def config_enabled(raw):
-    value = parse_config(raw).get("enabled")
+    parsed = parse_config(raw)
+    if "enabled" not in parsed:
+        return False  # the relay reads a missing key as enabled=false, so this is a DOWN nobody of ours wrote: a hold
+    value = parsed["enabled"]
     if not isinstance(value, bool):
         raise ValueError('"enabled" is not a boolean')
     return value
@@ -74,6 +77,33 @@ def with_enabled(raw, value):
     if json.loads(new) != expected:
         raise ValueError("replacement would change more than the top-level enabled field")
     return new
+
+
+def keep_aside(config, aside):
+    """Preserve the operator's unusable file next to it, owner-only. False when it could not be kept: then it stays untouched."""
+    try:
+        os.link(config, aside)
+    except FileExistsError:
+        log(f"{aside.name} already keeps an earlier copy; not overwriting it")
+        return True
+    except FileNotFoundError:
+        log("config.json is gone: nothing to keep, restoring from the template")
+        return True
+    except OSError:
+        try:  # no hard links here (fs, protected_hardlinks): copy instead
+            with open(config, "rb") as src:
+                data = src.read()
+            fd = os.open(aside, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as dst:
+                dst.write(data)
+        except FileNotFoundError:
+            log("config.json is gone: nothing to keep, restoring from the template")
+            return True
+        except OSError as exc:
+            log(f"could not copy the unusable file aside ({exc})")
+            return False
+    log(f"kept the unusable file as {aside.name}")
+    return True
 
 
 def atomic_write(path, data):
@@ -168,20 +198,33 @@ class Watcher:
             raise
         except (OSError, ValueError) as exc:
             log(f"config.json unusable ({exc.__class__.__name__}: {exc}); restoring DOWN from the healthy template")
-            aside = Path(self.config).with_name(f"{Path(self.config).name}.unusable-{time.strftime('%Y%m%d-%H%M%S')}")
             try:
-                Path(self.config).replace(aside)  # never silently discard the operator's file
-                log(f"kept the unusable file as {aside.name}")
-            except OSError as keep_exc:
-                log(f"could not keep the unusable file aside ({keep_exc}); restoring over it")
-            with open(self.template, "rb") as handle:
-                raw = with_enabled(handle.read(), False)
-            try:
-                self.mark_own_down(raw)  # the marker first: an unmarked DOWN would read as a manual hold after a crash
-            except OSError as exc:
-                log(f"cannot write the watcher marker ({exc}); not touching config.json")
-                raise
-            atomic_write(self.config, raw)
+                # read and validate the template BEFORE touching config.json: without a usable template there is
+                # nothing to restore, and moving the operator's file aside would leave the relay with no config
+                with open(self.template, "rb") as handle:
+                    raw = with_enabled(handle.read(), False)
+            except (OSError, ValueError) as tmpl_exc:
+                if not Path(self.config).exists():
+                    raise  # no config and nothing to restore it from: nothing for the relay to run on
+                log(f"no usable healthy template ({tmpl_exc.__class__.__name__}: {tmpl_exc}); leaving config.json in place, "
+                    "the relay fails closed to forwarding; manual hold until the file is fixed")
+                self.up = False
+                raw = None
+            if raw is not None:
+                # config.json must exist at every step: the marker first, a hard-linked copy of the operator's file,
+                # and only atomic_write's rename swaps the live file
+                try:
+                    self.mark_own_down(raw)  # an unmarked DOWN would read as a manual hold after a crash
+                except OSError as exc:
+                    log(f"cannot write the watcher marker ({exc}); not touching config.json")
+                    raise
+                aside = Path(self.config).with_name(f"{Path(self.config).name}.unusable-{time.strftime('%Y%m%d-%H%M%S')}")
+                try:
+                    if not keep_aside(self.config, aside):
+                        raise OSError("cannot keep the unusable file")
+                    atomic_write(self.config, raw)
+                except OSError as exc:
+                    log(f"cannot restore DOWN ({exc}); leaving config.json in place, manual hold until it is fixed")
             self.up = False
         if self.up:
             self.clear_own_down()
