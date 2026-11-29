@@ -143,10 +143,18 @@ class Decoding(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_malformed_rate_is_skipped_and_logged_never_raised(self):
         so, core = make()
-        for rate in (0, -16000, None, "48000"):
+        for rate in (0, -16000, None, "48000", 48_000_000):
             with self.assertLogs("aisis.stt", level="WARNING") as logs:
                 self.assertIsNone(so.begin(PCM48, rate))
             self.assertIn("hyp_skip reason=rate", logs.output[0])
+        self.assertEqual(core.GigaCtc.instances, [])
+
+    async def test_missing_or_empty_audio_is_skipped_and_logged_at_every_rate(self):
+        so, core = make()
+        for pcm, rate in ((None, 16000), (b"\x01", 16000), (b"", 48000)):
+            with self.assertLogs("aisis.stt", level="WARNING") as logs:
+                self.assertIsNone(so.begin(pcm, rate))
+            self.assertIn("hyp_skip", logs.output[0])
         self.assertEqual(core.GigaCtc.instances, [])
 
     async def test_a_stream_cut_mid_sample_still_decimates(self):

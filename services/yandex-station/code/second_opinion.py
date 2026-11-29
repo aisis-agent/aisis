@@ -36,6 +36,7 @@ DEFAULT_WAIT_MS = 300
 RESTART_BACKOFF_S = 30.0    # a worker (re)start is attempted at most this often: a model that cannot load must not be retried per utterance
 WORKER_RATE = 16000         # giga_worker.py decodes 16 kHz only; the station's live streams are 48 kHz (the gateway journal's stt_init), so begin() decimates them
 WAIT_MAX_WORDS = 8          # only a short, command-shaped utterance is worth holding its final for
+MAX_RATE = 96000           # the highest whole multiple of the worker's rate decimated here: a larger one is a malformed stream, not audio
 MAX_OUTSTANDING = 8         # decodes and scorings in flight at once; the worker is serial, so more than this means it is stalled
 TASK_TTL_S = 20.0           # a decode or scoring still running this long after it began is cancelled: it holds its audio, and a worker start that hangs holds the start lock
 _TRUE = ("1", "true", "yes", "on")
@@ -224,8 +225,15 @@ class SecondOpinion:
         silent skip is how UB-293 went unseen for weeks). Never raises: the second opinion must not break the request path."""
         if not self.enabled or self._closed:
             return None
-        if not isinstance(rate, int) or rate <= 0 or rate % WORKER_RATE:
+        if not isinstance(rate, int) or not WORKER_RATE <= rate <= MAX_RATE or rate % WORKER_RATE:
             LOG.warning("hyp_skip reason=rate rate=%r", rate)
+            return None
+        if not isinstance(pcm, (bytes, bytearray)):
+            LOG.warning("hyp_skip reason=pcm rate=%d", rate)
+            return None
+        pcm = bytes(pcm)[: len(pcm) & ~1]   # a stream cut mid-sample
+        if not pcm:
+            LOG.warning("hyp_skip reason=empty rate=%d", rate)
             return None
         if len(self._tasks) >= MAX_OUTSTANDING:
             LOG.warning("hyp_busy outstanding=%d", len(self._tasks))
@@ -236,6 +244,9 @@ class SecondOpinion:
             pcm = decimate(pcm, rate // WORKER_RATE)
             if pcm is None:
                 LOG.warning("hyp_skip reason=no_numpy rate=%d", rate)
+                return None
+            if not pcm:
+                LOG.warning("hyp_skip reason=empty rate=%d", rate)
                 return None
         return self._track(self._decode(pcm, WORKER_RATE))
 
