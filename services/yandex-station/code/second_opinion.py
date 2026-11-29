@@ -67,13 +67,14 @@ def load_core():
 
 
 def decimate(pcm: bytes, factor: int) -> bytes | None:
-    """16 kHz s16le for `pcm` at 16·`factor` kHz: a windowed-sinc FIR low-pass then every `factor`-th sample, so the worker hears
-    the band it was measured on and nothing aliases onto it. None when numpy is missing (the opinion is skipped, as before)."""
+    """16 kHz s16le for `pcm` at 16·`factor` kHz: a windowed-sinc FIR low-pass (cut-off a little under the output's Nyquist) then every
+    `factor`-th sample, so the worker hears the band it was measured on. None when numpy is missing (the opinion is skipped, as before).
+    A trailing odd byte (a stream cut mid-sample) is dropped."""
     try:
         import numpy as np
     except ImportError:
         return None
-    samples = np.frombuffer(pcm, dtype="<i2").astype(np.float64)
+    samples = np.frombuffer(pcm[: len(pcm) & ~1], dtype="<i2").astype(np.float64)
     if not len(samples):
         return b""
     taps = 24 * factor + 1
@@ -81,8 +82,7 @@ def decimate(pcm: bytes, factor: int) -> bytes | None:
     n = np.arange(taps) - (taps - 1) / 2
     kernel = np.sinc(2.0 * cut * n) * 2.0 * cut * np.blackman(taps)
     out = np.convolve(samples, kernel, mode="full")[(taps - 1) // 2::factor][: len(samples) // factor]
-    return np.clip(out, -32768, 32767).astype("<i2").tobytes()
-
+    return np.rint(np.clip(out, -32768, 32767)).astype("<i2").tobytes()
 
 
 def default_engine_python(env) -> str | None:
@@ -220,21 +220,24 @@ class SecondOpinion:
 
     def begin(self, pcm, rate):
         """Start decoding `pcm` now; the awaitable for `resolve`. None when the feature is off or the audio is not at the worker's
-        rate or a whole multiple of it: 48 kHz (the live stream) is decimated to 16 kHz, any other rate is skipped."""
+        rate or a whole multiple of it: 48 kHz (the live stream) is decimated to 16 kHz, any other rate is skipped (and logged: a
+        silent skip is how UB-293 went unseen for weeks). Never raises: the second opinion must not break the request path."""
         if not self.enabled or self._closed:
             return None
-        if rate != WORKER_RATE:
-            if rate % WORKER_RATE:
-                return None
-            pcm = decimate(pcm, rate // WORKER_RATE)
-            if pcm is None:
-                return None
+        if not isinstance(rate, int) or rate <= 0 or rate % WORKER_RATE:
+            LOG.warning("hyp_skip reason=rate rate=%r", rate)
+            return None
         if len(self._tasks) >= MAX_OUTSTANDING:
             LOG.warning("hyp_busy outstanding=%d", len(self._tasks))
             refused = asyncio.get_running_loop().create_future()
             refused.set_result(_Decoding(None, None, "busy"))
             return refused
-        return self._track(self._decode(pcm, WORKER_RATE if rate != WORKER_RATE else rate))
+        if rate != WORKER_RATE:
+            pcm = decimate(pcm, rate // WORKER_RATE)
+            if pcm is None:
+                LOG.warning("hyp_skip reason=no_numpy rate=%d", rate)
+                return None
+        return self._track(self._decode(pcm, WORKER_RATE))
 
     def _track(self, coroutine):
         """Run `coroutine` as one counted job: close() cancels it, and so does TASK_TTL_S after it began."""

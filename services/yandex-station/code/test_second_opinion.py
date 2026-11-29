@@ -141,6 +141,22 @@ class Decoding(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(so.begin(PCM, 44100))
         self.assertEqual(core.GigaCtc.instances, [])
 
+    async def test_a_malformed_rate_is_skipped_and_logged_never_raised(self):
+        so, core = make()
+        for rate in (0, -16000, None, "48000"):
+            with self.assertLogs("aisis.stt", level="WARNING") as logs:
+                self.assertIsNone(so.begin(PCM48, rate))
+            self.assertIn("hyp_skip reason=rate", logs.output[0])
+        self.assertEqual(core.GigaCtc.instances, [])
+
+    async def test_a_stream_cut_mid_sample_still_decimates(self):
+        so, core = make()
+        task = so.begin(PCM48 + b"\x01", 48000)
+        self.assertIsNotNone(task)
+        await so.resolve(task, "включи свет", 500)
+        self.assertEqual(core.GigaCtc.instances[0].decodes, [(len(PCM48) // 3, 16000)])
+        await so.close()
+
     def test_decimation_keeps_the_band_and_drops_what_is_above_the_new_nyquist(self):
         import array
         import math
