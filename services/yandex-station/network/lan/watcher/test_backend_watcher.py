@@ -405,10 +405,54 @@ class RestartSanity(Base):
         self.config.write_text("{not json")
         w = self.watcher()
         with mock.patch.object(bw, "atomic_write", side_effect=[None, OSError("ENOSPC")]), contextlib.redirect_stdout(io.StringIO()):
-            with self.assertRaises(OSError):
-                w.start()
-        self.assertTrue(self.config.exists())
+            w.start()  # must not crash-loop
+        self.assertTrue(w.hold)
         self.assertEqual(self.config.read_text(), "{not json")
+
+    def test_link_and_copy_failure_keeps_config_and_does_not_overwrite_it(self):
+        real_open = os.open
+
+        def fail_on_aside(path, *args, **kwargs):
+            if "unusable" in str(path):
+                raise OSError("EIO")
+            return real_open(path, *args, **kwargs)
+
+        self.started()
+        self.config.write_text("{not json")
+        w = self.watcher()
+        with mock.patch.object(bw.os, "link", side_effect=OSError("EPERM")), \
+                mock.patch.object(bw.os, "open", side_effect=fail_on_aside), contextlib.redirect_stdout(io.StringIO()):
+            w.start()
+        self.assertEqual(self.config.read_text(), "{not json")
+        self.assertTrue(w.hold)
+
+    def test_no_hard_links_falls_back_to_a_copy(self):
+        self.started()
+        self.config.write_text("{not json")
+        w = self.watcher()
+        with mock.patch.object(bw.os, "link", side_effect=OSError("EPERM")), contextlib.redirect_stdout(io.StringIO()):
+            w.start()
+        kept = list(self.dir.glob("config.json.unusable-*"))
+        self.assertEqual([k.read_text() for k in kept], ["{not json"])
+        self.assertEqual(stat.S_IMODE(kept[0].stat().st_mode), 0o600)
+        self.assertFalse(w.up)
+
+    def test_missing_config_with_template_is_restored_down(self):
+        self.started()
+        self.config.unlink()
+        w = self.started()
+        self.assertFalse(w.up)
+        self.assertEqual(self.config.read_text(), CONFIG_TEXT.replace('"enabled": true', '"enabled": false'))
+
+    def test_existing_aside_is_not_overwritten(self):
+        self.started()
+        self.config.write_text("{not json")
+        stamp = "20260101-000000"
+        aside = self.dir / f"config.json.unusable-{stamp}"
+        aside.write_text("earlier")
+        with mock.patch.object(bw.time, "strftime", return_value=stamp):
+            self.started()
+        self.assertEqual(aside.read_text(), "earlier")
 
     def test_null_enabled_is_not_a_boolean(self):
         with self.assertRaises(ValueError):

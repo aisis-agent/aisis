@@ -79,6 +79,33 @@ def with_enabled(raw, value):
     return new
 
 
+def keep_aside(config, aside):
+    """Preserve the operator's unusable file next to it, owner-only. False when it could not be kept: then it stays untouched."""
+    try:
+        os.link(config, aside)
+    except FileExistsError:
+        log(f"{aside.name} already keeps an earlier copy; not overwriting it")
+        return True
+    except FileNotFoundError:
+        log("config.json is gone: nothing to keep, restoring from the template")
+        return True
+    except OSError:
+        try:  # no hard links here (fs, protected_hardlinks): copy instead
+            with open(config, "rb") as src:
+                data = src.read()
+            fd = os.open(aside, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as dst:
+                dst.write(data)
+        except FileNotFoundError:
+            log("config.json is gone: nothing to keep, restoring from the template")
+            return True
+        except OSError as exc:
+            log(f"could not copy the unusable file aside ({exc})")
+            return False
+    log(f"kept the unusable file as {aside.name}")
+    return True
+
+
 def atomic_write(path, data):
     directory = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", dir=directory)
@@ -193,11 +220,11 @@ class Watcher:
                     raise
                 aside = Path(self.config).with_name(f"{Path(self.config).name}.unusable-{time.strftime('%Y%m%d-%H%M%S')}")
                 try:
-                    os.link(self.config, aside)  # never silently discard the operator's file
-                    log(f"kept the unusable file as {aside.name}")
-                except OSError as keep_exc:
-                    log(f"could not keep the unusable file aside ({keep_exc}); restoring over it")
-                atomic_write(self.config, raw)
+                    if not keep_aside(self.config, aside):
+                        raise OSError("cannot keep the unusable file")
+                    atomic_write(self.config, raw)
+                except OSError as exc:
+                    log(f"cannot restore DOWN ({exc}); leaving config.json in place, manual hold until it is fixed")
             self.up = False
         if self.up:
             self.clear_own_down()
