@@ -62,8 +62,8 @@ comes from the enclosing 0700 directory, not from changing hash-relevant modes.
   "adapter_layer": {
     "schema": "aisis-adapter-layer-source/v1",
     "source_repo": "https://github.com/alex-mextner/aisis",
-    "source_commit": "cea78db4a787168f4b042068949f19fac6ff17f2",
-    "source_tree": "ebae65dd13b9ce2d553064ea194c1237961421aa",
+    "source_commit": "a48df5f531e8e1661945e3902ff7bd6e39bc347e",
+    "source_tree": "5b8b1e35b7ce44b7905eebba5de224ea0210f28a",
     "files": [{"repo_path": "services/yandex-station/code/intent_grammar/__init__.py", "archive_path": "verification/adapter/intent_grammar/__init__.py", "sha256": "<64 hex>", "bytes": 322, "mode": 420, "git_blob": "<40 hex>"}]
   }
 }

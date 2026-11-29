@@ -48,8 +48,8 @@ FIXTURES = {
     "check_reminder_layers.py": "7a3e1a4ad8721ae5a76d799d6cb168786924bfb5de033dbeaf9ddadcfc2d597a",
 }
 MAINTAINED_RUNNERS = {"run_corpus.mts", "expected_kind.mjs", "check_reminder_layers.py"}
-ADAPTER_REVISION = {"source_commit": "cea78db4a787168f4b042068949f19fac6ff17f2",
-                    "source_tree": "ebae65dd13b9ce2d553064ea194c1237961421aa"}
+ADAPTER_REVISION = {"source_commit": "a48df5f531e8e1661945e3902ff7bd6e39bc347e",
+                    "source_tree": "5b8b1e35b7ce44b7905eebba5de224ea0210f28a"}
 ADAPTER_FILES = {
     "intent_grammar/__init__.py": "eacc35556edec256ac9c029ae1f2af467d7fc19bdb6a66358e9836455382f0c9",
     "intent_grammar/grammar.py": "e508ee60c51defb77f3ec1387feeaee94d3b206986f42a7a9f4311a8012feed4",
