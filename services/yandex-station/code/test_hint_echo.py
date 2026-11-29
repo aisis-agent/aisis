@@ -205,3 +205,11 @@ class PromptFileReading(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Readings(unittest.TestCase):
+    def test_a_long_run_of_entries_that_concatenate_each_other_is_linear(self):
+        hint = hint_echo.Hint(frozenset({"комнаты"}), frozenset({"кухня", "свет", "кухня свет"}))
+        pieces = ["кухня", "свет"] * 40
+        self.assertLessEqual(len(hint_echo._readings(pieces, hint)), len(pieces))
+        self.assertTrue(hint_echo.is_echo(", ".join(pieces), hint))

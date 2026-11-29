@@ -436,7 +436,7 @@ class Watchdog:
             if comp.flap_window:
                 tracker = self.trackers.setdefault(comp.name, Tracker())
                 tracker.recent = (tracker.recent + [ok])[-comp.flap_window:]
-                if tracker.recent.count(False) >= FLAP_FAILS:
+                if True in tracker.recent and tracker.recent.count(False) >= FLAP_FAILS:   # healthy answers among the failures are the crash loop; an unbroken run of failures is an outage a restart can fix
                     ok, detail = False, f"{detail}; flapping: {tracker.recent.count(False)} of the last {len(tracker.recent)} probes failed"
             tracker = self.observe(comp.name, ok, detail)
             # Threshold is in time (component_threshold ticks); slower probes need fewer failures.

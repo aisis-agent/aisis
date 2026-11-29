@@ -1239,7 +1239,7 @@ class STTGateway:
                         feed_gate(window_audio(gate.release(elapsed_ms())))
                     if endpoint.audio and recognition is None:
                         finalize(endpoint.flush(include_partial=True), "idle")
-                    if time.monotonic() - last_audio > self.IDLE_AUDIO_S and recognition is None and not held:   # queued recognitions are work, not silence
+                    if time.monotonic() - last_audio > self.IDLE_AUDIO_S and (recognition is None or recognition.done()) and not held:   # queued recognitions are work, not silence
                         await ws.close(code=1000, message=b"idle audio stream")
                     continue
                 if message.type == WSMsgType.TEXT:

@@ -64,17 +64,23 @@ class Hint:
         return cls(frozenset(labels), frozenset(items))
 
 
-def _readings(pieces: list[str], hint: Hint) -> list[tuple[int, bool]]:
+def _readings(pieces: list[str], hint: Hint) -> set[tuple[int, bool]]:
     """Every way to read `pieces` (the transcript cut at commas and full stops) as consecutive list entries, an entry being one piece or several
-    joined («dr» + «dre» is the item «Dr. Dre»): (entries, a label among them) per reading; none when a piece belongs to no entry."""
-    if not pieces:
-        return [(0, False)]
-    found = []
-    for end in range(1, len(pieces) + 1):
-        entry = " ".join(pieces[:end])
-        if entry in hint.labels or entry in hint.items:
-            found += [(count + 1, labelled or entry in hint.labels) for count, labelled in _readings(pieces[end:], hint)]
-    return found
+    joined («dr» + «dre» is the item «Dr. Dre»): the distinct (entries, a label among them) pairs; empty when a piece belongs to no entry.
+    Memoized per start piece: entries that concatenate other entries («кухня», «кухня свет») must not make the walk exponential."""
+    memo: dict[int, set[tuple[int, bool]]] = {len(pieces): {(0, False)}}
+
+    def from_(start: int) -> set[tuple[int, bool]]:
+        if start not in memo:
+            found: set[tuple[int, bool]] = set()
+            for end in range(start + 1, len(pieces) + 1):
+                entry = " ".join(pieces[start:end])
+                if entry in hint.labels or entry in hint.items:
+                    found |= {(count + 1, labelled or entry in hint.labels) for count, labelled in from_(end)}
+            memo[start] = found
+        return memo[start]
+
+    return from_(0)
 
 
 def is_echo(text: str, hint: Hint) -> bool:

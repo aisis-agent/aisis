@@ -181,6 +181,13 @@ class AsrComponentTest(unittest.TestCase):
         self.assertEqual(len(alerts), 1)
         self.assertIn("перезапускаю", alerts[0])
 
+    def test_a_sustained_outage_keeps_restarting_on_the_cooldown_cadence(self):
+        """Consecutive failures are an outage, not a crash loop: the flap label needs a healthy answer among them."""
+        dog, restarts, alerts = self.run_asr([(False, "http 503")] * 5)
+        self.assertNotIn("flapping", " ".join(alerts))
+        self.assertGreater(len(restarts), 1)   # restart_unit is mocked: its own cooldown is not in play, only the flap verdict could stop these
+        self.assertNotIn("flapping", dog.trackers["asr"].detail)
+
     def test_a_crash_loop_alerts_instead_of_clearing_the_count(self):
         """Ticket #162: unreachable, 200, unreachable, 200, unreachable: the 200s used to reset the counter every time."""
         down, up = (False, "http 504"), (True, "http 200")
