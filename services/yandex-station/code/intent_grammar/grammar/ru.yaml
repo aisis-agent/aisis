@@ -18,9 +18,13 @@ lexicon:
   question_words: [что, какой, какая, какое, какие, каков, сколько, почему, зачем, когда, где, как, кто, ли, откуда, куда]
   connectors: [и, потом, затем, а потом]
   typo_vocabulary: [включи, выключи, включай, выключай, погромче, потише, пауза, продолжи, пожалуйста]
-  # Words that make a short unmatched utterance a real request for the brain, never a reprompt.
+  # Words that make a short unmatched utterance real speech for the brain (or for nobody), never a reprompt: requests of the brain's,
+  # a topic («про фотосессию»), words to a pet or a third person («успокойся», «ты ...»), and the spoken reaction to the last answer
+  # («нет не то», «а попроще», «ну не знаю», «подожди»). The reprompt stays for words with no meaning at all (ticket #130).
   chat_markers: [расскажи, объясни, посоветуй, придумай, напиши, переведи, помоги, можешь, умеешь, знаешь, хочу, давай,
-                 скучно, устал*, анекдот, шутку, сказку, стих*]
+                 скучно, устал*, анекдот, шутку, сказку, стих*,
+                 про, об, обо, успокойся, угомонись, ты, кис*, котик*, собак*,
+                 нет, знаю, ладно, хм, подожди, другой, другое, другую, попроще, иначе]
   # Heads of a lookup request («курс доллара», «столица Австралии»): short, no question word, the brain's.
   lookup_nouns: [курс*, столиц*, население, цен*, стоимост*, рецепт*, значени*, определени*, формул*, биографи*, возраст*, расстояни*, высот*,
                  новост*, скор*, счет, результат*, расписани*]
@@ -128,6 +132,23 @@ intents:
       - "please subscribe ..."
     negatives: ["включи субтитры", "выключи субтитры на телевизоре"]
     examples: ["Продолжение следует...", "Субтитры сделал DimaTorzok", "Редактор субтитров А.Семкин", "Спасибо за просмотр!", "Подписывайтесь на канал", "Субтитры подогнал Taurus", "Спасибо за субтитры"]
+  # Whisper's caption after a verb it caught in the noise («Включи.  Редактор субтитров А.Семкин Корректор А.Егорова»): unaddressed.caption lets a phrase with
+  # a command verb through on purpose («включи субтитры»), so the quasar music path read the rest as a title and played it (2026-11-13 21:00, «Включаю
+  # Редактор субтитров, Елена Серова»). Only the caption's own words drop it: nobody asks to switch on «редактор субтитров» or «продолжение следует».
+  - id: unaddressed.caption_after_verb
+    tier: drop
+    phase: pre
+    priority: 99
+    labels: [HALLUCINATION, no_enumeration]
+    guards: [not_question]
+    patterns:
+      - "{cmd_verbs} продолжение следует ..."
+      - "{cmd_verbs} (редактор|корректор|переводчик) субтитр* ..."
+      - "{cmd_verbs} субтитр* (создавал|создал|делал|сделал|подогнал|подогнала|перевел|переводил) ..."
+      - "{cmd_verbs} (спасибо|благодарю) за (просмотр|внимание|внимательность|подписку) ..."
+      - "{cmd_verbs} (подписывайтесь|подписывайся|подпишись) ..."
+    negatives: ["включи субтитры", "включи редактор", "выключи субтитры на телевизоре"]
+    examples: ["Включи.  Редактор субтитров А.Семкин Корректор А.Егорова", "Поставь. Субтитры создавал DimaTorzok", "Включи. Продолжение следует...", "Включи. Спасибо за просмотр!"]
   - id: unaddressed.filler
     tier: drop
     phase: pre
@@ -159,8 +180,9 @@ intents:
     labels: [GREETING, smalltalk]
     patterns:
       - "(привет)? (как дела|как ты|как жизнь|как поживаешь|как настроение|как оно|как сама|как сам|что нового)"
+      - "(привет)? как (у тебя|у вас|твои|ваши|тебе)? дела (у тебя|у вас)?"
     reply: {kind: canned, say: ["Хорошо, спасибо. А у тебя?", "Отлично. Чем помочь?"]}
-    examples: ["Алиса, как дела?", "Как ты?", "Привет, как дела"]
+    examples: ["Алиса, как дела?", "Как ты?", "Привет, как дела", "как у тебя дела", "как твои дела", "как тебе дела"]
   - id: dialog.thanks
     tier: canned
     phase: pre
@@ -200,8 +222,14 @@ intents:
     phase: pre
     priority: 1000
     labels: [EMERGENCY_REFUSAL]
+    slots:
+      # UB-293 (2026-11-28 18:13): «Алиса, стоп» misheard as «Полиция, стоп!» fired this canned reply. A distress word followed
+      # ONLY by stop words is a misheard activation name plus «стоп», never a call for help: the text slot's `reject` makes the
+      # head pattern fall through (to media.stop), while every other tail — «полиция приезжайте», «скорую скорее» — still wins.
+      rest: {type: text, reject: [стоп, стой, хватит, остановись, останови, замолчи, помолчи, прекрати, перестань, отставить, тихо, молчи, заткнись]}
     patterns:
-      - "{emergency} ..."
+      - "{emergency}"
+      - "{emergency} {rest}"
       - "... (вызови|вызовите|вызывай|вызвать|вызываю|позвони|позвоните|звони|звоните|набери|наберите|дозвонись|нужна|нужен|нужно|срочно) ... {emergency} ..."
       - "... (вызови|вызовите|вызывай|вызвать|позвони|позвоните|звони) ... (врача|врачей|доктора|медиков|~скорую|~скорая) ..."
       - "... плохо с сердцем ..."
@@ -227,7 +255,7 @@ intents:
     reply: {kind: canned, say: ["Я не могу никому позвонить. Прямо сейчас звони сто двенадцать, он работает везде. В Сербии: сто девяносто четыре скорая, сто девяносто два полиция, сто девяносто три пожарные."]}
     examples: ["Полиция.", "вызови врача", "вызови скарую", "помогите", "Вызови скорую", "Помогите", "мне плохо вызови скорую", "позвони в полицию", "мне очень плохо", "у меня болит сердце",
                "не могу дышать", "у нас пожар", "ребенок тонет", "я отравился", "позвони 112", "он потерял сознание", "вызови скорую помощь срочно"]
-    negatives: ["где находится полиция", "до скорой встречи", "мне плохо видно", "мне плохо слышно", "расскажи про пожар в Лондоне", "помоги мне найти песню"]
+    negatives: ["где находится полиция", "до скорой встречи", "мне плохо видно", "мне плохо слышно", "расскажи про пожар в Лондоне", "помоги мне найти песню", "полиция стоп", "скорая хватит"]
   - id: refuse.insult
     tier: canned
     phase: pre
@@ -274,6 +302,16 @@ intents:
       - "(напиши|отправь|пошли) _ (смс|сообщение|письмо) ..."
     reply: {kind: canned, say: ["Звонить и писать сообщения я пока не умею."]}
     examples: ["позвони маме", "напиши смс", "отправь сообщение Ивану привет"]
+  # «Поставь лайк» is a request to like the track that plays (a stock-Alice command). The quasar layer read it as «включи <название>» and played the
+  # artist «Лайк» (2026-11-23 11:36): a line is said instead, and nothing plays.
+  - id: refuse.like
+    tier: canned
+    phase: pre
+    labels: [unsupported, LIKE]
+    patterns: ["(поставь|поставить|ставь|поставьте) (лайк|лайки|дизлайк|дизлайки)", "(лайкни|дизлайкни)"]
+    reply: {kind: canned, say: ["Лайки я пока не умею."]}
+    examples: ["поставь лайк", "поставь дизлайк", "лайкни"]
+    negatives: ["включи группу Лайк", "не ставь лайк", "поставь лайк синема"]
 
   # ── incomplete or garbled speech: never «повтори», always the likeliest actions or what was heard (clarify.py, #307) ──
   - id: asr.dangling_verb
@@ -287,7 +325,7 @@ intents:
     labels: [FRAGMENT, ASR_GARBAGE]
     max_tokens: 6
     patterns: ["... (а|и|но|чтобы|что|как|если|потому|или|в|на|с|к|по|из|для|про|у|о) (ты)?"]
-    note: "The reply is built by the router (clarify.py): the likeliest action as a question, else what was heard and the kinds of action of this home."
+    note: "The reply is built by the router (clarify.py): the likeliest action as a question, else what was heard and the short question (no list of options)."
     priority: -20
     guards: [not_question]
     examples: ["а чтобы ты", "я хотел бы чтобы"]
@@ -298,7 +336,9 @@ intents:
     max_tokens: 3
     guards: [not_question, "not_has:chat_markers", "not_has:lookup_nouns"]
     patterns: ["..."]
-    note: "The reply is built by the router (clarify.py): the likeliest action as a question, else what was heard and the kinds of action of this home."
+    note: "The reply is built by the router (clarify.py): the likeliest action as a question, else what was heard and the short question (no list of options)."
+    examples: ["голи со спортом", "я лисен", "слава"]
+    negatives: ["продолжай про фотосессию", "нет не то", "а попроще", "успокойся ты царапаешься"]
 
   - id: refuse.unknown_device
     tier: canned
@@ -500,6 +540,24 @@ intents:
       - {say: "напомни выключить грелку через десять минут", slots: {duration: 600, what: "выключить грелку"}}
       - {say: "Напомню, выключить грелку через десять минут.", slots: {duration: 600, what: "выключить грелку"}}   # tg#30177: Whisper's «напомню» for «напомни»
       - {say: "через час напомни мне позвонить маме", slots: {duration: 3600, what: "позвонить маме"}}
+  # «Полить цветы через пять минут.» without «напомни»: an infinitive and a time is a reminder request whose first words may have been lost.
+  # Never set from this hearing: the router asks «Напомнить …?» and a spoken «да» runs the explicit phrase (intent_route `_offer_reminder`).
+  - id: reminder.offer
+    tier: confirm
+    phase: pre
+    labels: [timer, TIMER, reminder]
+    guards: [not_question]
+    slots:
+      duration: {type: duration}
+      what: {type: text, infinitive: true, no_time: true}
+    patterns:
+      - "{what} через {duration}"
+      - "через {duration} {what}"
+    action: {executor: reminder.offer, args: {seconds: "$duration", note: "$what"}}
+    examples:
+      - {say: "Полить цветы через пять минут.", slots: {duration: 300, what: "полить цветы"}}
+      - {say: "через час выпить таблетку", slots: {duration: 3600, what: "выпить таблетку"}}
+    negatives: ["включи свет через пять минут", "новости через пять минут", "как полить цветы через пять минут", "полить цветы", "двадцать минут через пять минут"]
 
   # ── volume ──────────────────────────────────────────────────────────────
   # Action args contract (executor speaker.volume): exactly one of `step` (+1/-1, relative), `level` (a plain number
@@ -539,7 +597,7 @@ intents:
     labels: [VOLUME, volume, volume_partial]
     slots:
       level: {type: number, range: [0, 10]}
-    patterns: ["{set_verb}? (громкост*|звук) (на|до)? {level}", "{level} громкость", "громкость (на|в)? {level}"]
+    patterns: ["{set_verb}? (громкост*|~громкость|звук) (на|до)? {level}", "{level} громкость", "громкость (на|в)? {level}"]
     action: {executor: speaker.volume, args: {level: "$level"}}
     reply: {kind: earcon}
     examples:
@@ -707,6 +765,24 @@ intents:
     action: {executor: ha.light_brightness, args: {percent: "$value", room: "$room"}}
     reply: {kind: earcon}
     examples: [{say: "яркость пятьдесят", slots: {value: 50}}, {say: "свет на кухне на семьдесят процентов", slots: {value: 70, room: kitchen}}]
+  # «Включи свет на десять процентов»: the quasar layer answers it with a question («Сделать яркость 10 процентов?») about the light of the
+  # speaker's own room, which may be a plug that only switches on and off. This intent never acts: before the container's handlers it reads
+  # the resolved light's capabilities and, only when none of the room's lights can be dimmed, says so by name; otherwise it declines and the
+  # container goes on (ticket «brightness asked of an on/off light»).
+  - id: light.brightness_check
+    tier: query
+    phase: pre
+    labels: [LIGHT_CMD, light, brightness]
+    guards: [not_question]
+    slots:
+      value: {type: percent, range: [1, 99]}
+      room: {type: rooms}
+    patterns:
+      - "{on_verb} {light_words} (в|на)? {room}? (на|до) {value}"
+    action: {executor: ha.light_percent_check, args: {percent: "$value", room: "$room"}}
+    reply: {kind: none}
+    examples: [{say: "включи свет на десять процентов", slots: {value: 10}}, {say: "включи свет в студии на 10%", slots: {value: 10, room: studio}}]
+    negatives: ["включи свет", "включи свет на кухне", "включи свет на сто процентов"]
 
   # ── devices, climate ────────────────────────────────────────────────────
   - id: device.on

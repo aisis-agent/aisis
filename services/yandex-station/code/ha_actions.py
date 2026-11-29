@@ -739,3 +739,21 @@ class HaActions:
         if not done:
             return REPLY_NO_BRIGHTNESS
         return REPLY_BRIGHTNESS.format(percent=f"{percent} {_plural(percent, ('процент', 'процента', 'процентов'))}")
+
+    async def undimmable_lights(self, args: dict, station: str | None) -> tuple[str, tuple[str, ...]] | None:
+        """Read-only (no service call): the area a «включи свет на N процентов» is about and the names of its lights when NONE of them can
+        be dimmed (a plug that only switches on and off), else None: the room is unknown, has no light, or one of its lights has brightness
+        (a light whose modes Home Assistant does not report counts as able). Used before the quasar layer asks about a percent."""
+        percent = _num(args.get("percent"))
+        if percent is None or not 1 <= percent < 100:
+            return None
+        try:
+            area = await self._room(args.get("room"), station)
+            lights = await self._lights(area)
+        except _Outcome:
+            return None
+        for light in lights:
+            modes = (light.get("attributes") or {}).get("supported_color_modes")
+            if modes is None or not set(modes) <= {"onoff"}:
+                return None
+        return area, tuple(str((light.get("attributes") or {}).get("friendly_name") or light["entity_id"]) for light in lights)

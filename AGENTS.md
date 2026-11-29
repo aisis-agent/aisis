@@ -87,10 +87,11 @@ The speaker's own functions (music, timers, announcements, its own clock display
 ## Rule C: the speaker never asks for a bare repeat
 
 When a phrase cannot be read, the speaker never asks for a bare repeat («Повтори», «Не расслышала» with nothing else). It asks one
-short, informative question that names the plausible actions (two at most), built from what the home really has: `code/clarify.py`
+short, informative question about the single most plausible action, built from what the home really has (never a list of rooms, devices or kinds of action: the owner knows his home and a list costs speech time): `code/clarify.py`
 takes the entity catalog and live states of Home Assistant, the pinned phrases of the grammar and the recent dialog, and nothing
 runs until the owner confirms it by voice («да» or a choice word). A reprompt that opens with what was not heard is fine as long as
-it goes on to name the actions («Ничего не расслышал. Что сделать: …?»). The yes/no/choice confirmation stays in the repair dialog
+it goes on to a short question («Ничего не расслышал. Что сделать?»). A light that a request names is asked about by the name the system
+understood, and a percent or colour is never asked of a light whose Home Assistant attributes say it cannot do it. The yes/no/choice confirmation stays in the repair dialog
 (`correction.py`); reprompt wording that is still written elsewhere (the quasar container handlers) is being moved into
 `clarify.py` and is not a pattern to copy.
 

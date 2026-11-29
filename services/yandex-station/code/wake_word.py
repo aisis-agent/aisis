@@ -38,7 +38,8 @@ FUZZY_LENGTHS = range(4, 9)
 LEAD_INS = frozenset(("эй", "ну", "слушай", "ой", "а"))   # cut only directly in front of a name
 REAL_WORDS = frozenset(("лисы", "алисы"))   # names of the lexicon that are also ordinary words («Лисы живут в лесу», «Алисы нет дома»): cut only when addressed
 VERB_LISTS = ("cmd_verbs", "on_verb", "off_verb", "set_verb", "play_verb")
-VOICE_WORDS = ("громче", "тише", "погромче", "потише", "теплее", "холоднее", "прохладнее", "дальше", "пауза", "продолжи", "выше", "ниже")   # requests the grammar takes outside its verb lists
+VOICE_WORDS = ("громче", "тише", "погромче", "потише", "теплее", "холоднее", "прохладнее", "дальше", "пауза", "продолжи", "выше", "ниже",
+               "стоп", "хватит", "замолчи", "отмена", "отбой")   # requests the grammar takes outside its verb lists
 VERB_FLOOR = frozenset(("включи", "выключи", "поставь"))   # only when the grammar bundle cannot be read
 WORD = re.compile(r"[a-zа-яё]+", re.IGNORECASE)
 SEPARATORS = " \t\r\n,.!?:;-—–…"
@@ -76,11 +77,11 @@ def command_verbs() -> frozenset[str]:
         return VERB_FLOOR | frozenset(VOICE_WORDS)
 
 
-def addressed(rest: str) -> bool:
-    """What follows a name that is being spoken to: nothing, a stop or comma (the vocative), or directly an imperative of the grammar («Алиса включи свет»)."""
+def addressed(rest: str, vocative: str = VOCATIVE) -> bool:
+    """What follows a name that is being spoken to: nothing, a mark of the `vocative` set (a stop or comma), or directly an imperative of the grammar («Алиса включи свет»)."""
     if not any(ch.isalnum() for ch in rest):
         return True
-    if rest.lstrip(" \t\r\n")[:1] in VOCATIVE:
+    if rest.lstrip(" \t\r\n")[:1] in vocative:
         return True
     following = WORD.search(rest)
     return following is not None and following.group().lower().replace("ё", "е") in command_verbs()

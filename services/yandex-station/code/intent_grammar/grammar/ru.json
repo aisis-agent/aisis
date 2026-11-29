@@ -164,6 +164,37 @@
    },
    {
     "examples": [
+     "Включи.  Редактор субтитров А.Семкин Корректор А.Егорова",
+     "Поставь. Субтитры создавал DimaTorzok",
+     "Включи. Продолжение следует...",
+     "Включи. Спасибо за просмотр!"
+    ],
+    "guards": [
+     "not_question"
+    ],
+    "id": "unaddressed.caption_after_verb",
+    "labels": [
+     "HALLUCINATION",
+     "no_enumeration"
+    ],
+    "negatives": [
+     "включи субтитры",
+     "включи редактор",
+     "выключи субтитры на телевизоре"
+    ],
+    "patterns": [
+     "{cmd_verbs} продолжение следует ...",
+     "{cmd_verbs} (редактор|корректор|переводчик) субтитр* ...",
+     "{cmd_verbs} субтитр* (создавал|создал|делал|сделал|подогнал|подогнала|перевел|переводил) ...",
+     "{cmd_verbs} (спасибо|благодарю) за (просмотр|внимание|внимательность|подписку) ...",
+     "{cmd_verbs} (подписывайтесь|подписывайся|подпишись) ..."
+    ],
+    "phase": "pre",
+    "priority": 99,
+    "tier": "drop"
+   },
+   {
+    "examples": [
      "угу",
      "хм"
     ],
@@ -233,7 +264,10 @@
     "examples": [
      "Алиса, как дела?",
      "Как ты?",
-     "Привет, как дела"
+     "Привет, как дела",
+     "как у тебя дела",
+     "как твои дела",
+     "как тебе дела"
     ],
     "id": "smalltalk.how_are_you",
     "labels": [
@@ -241,7 +275,8 @@
      "smalltalk"
     ],
     "patterns": [
-     "(привет)? (как дела|как ты|как жизнь|как поживаешь|как настроение|как оно|как сама|как сам|что нового)"
+     "(привет)? (как дела|как ты|как жизнь|как поживаешь|как настроение|как оно|как сама|как сам|что нового)",
+     "(привет)? как (у тебя|у вас|твои|ваши|тебе)? дела (у тебя|у вас)?"
     ],
     "phase": "pre",
     "reply": {
@@ -381,10 +416,13 @@
      "мне плохо видно",
      "мне плохо слышно",
      "расскажи про пожар в Лондоне",
-     "помоги мне найти песню"
+     "помоги мне найти песню",
+     "полиция стоп",
+     "скорая хватит"
     ],
     "patterns": [
-     "{emergency} ...",
+     "{emergency}",
+     "{emergency} {rest}",
      "... (вызови|вызовите|вызывай|вызвать|вызываю|позвони|позвоните|звони|звоните|набери|наберите|дозвонись|нужна|нужен|нужно|срочно) ... {emergency} ...",
      "... (вызови|вызовите|вызывай|вызвать|позвони|позвоните|звони) ... (врача|врачей|доктора|медиков|~скорую|~скорая) ...",
      "... плохо с сердцем ...",
@@ -415,6 +453,26 @@
      "say": [
       "Я не могу никому позвонить. Прямо сейчас звони сто двенадцать, он работает везде. В Сербии: сто девяносто четыре скорая, сто девяносто два полиция, сто девяносто три пожарные."
      ]
+    },
+    "slots": {
+     "rest": {
+      "reject": [
+       "стоп",
+       "стой",
+       "хватит",
+       "остановись",
+       "останови",
+       "замолчи",
+       "помолчи",
+       "прекрати",
+       "перестань",
+       "отставить",
+       "тихо",
+       "молчи",
+       "заткнись"
+      ],
+      "type": "text"
+     }
     },
     "tier": "canned"
    },
@@ -558,6 +616,35 @@
    },
    {
     "examples": [
+     "поставь лайк",
+     "поставь дизлайк",
+     "лайкни"
+    ],
+    "id": "refuse.like",
+    "labels": [
+     "unsupported",
+     "LIKE"
+    ],
+    "negatives": [
+     "включи группу Лайк",
+     "не ставь лайк",
+     "поставь лайк синема"
+    ],
+    "patterns": [
+     "(поставь|поставить|ставь|поставьте) (лайк|лайки|дизлайк|дизлайки)",
+     "(лайкни|дизлайкни)"
+    ],
+    "phase": "pre",
+    "reply": {
+     "kind": "canned",
+     "say": [
+      "Лайки я пока не умею."
+     ]
+    },
+    "tier": "canned"
+   },
+   {
+    "examples": [
      "Алиса, включи.",
      "выключи",
      "поставь"
@@ -595,7 +682,7 @@
      "ASR_GARBAGE"
     ],
     "max_tokens": 6,
-    "note": "The reply is built by the router (clarify.py): the likeliest action as a question, else what was heard and the kinds of action of this home.",
+    "note": "The reply is built by the router (clarify.py): the likeliest action as a question, else what was heard and the short question (no list of options).",
     "patterns": [
      "... (а|и|но|чтобы|что|как|если|потому|или|в|на|с|к|по|из|для|про|у|о) (ты)?"
     ],
@@ -603,6 +690,11 @@
     "tier": "reprompt"
    },
    {
+    "examples": [
+     "голи со спортом",
+     "я лисен",
+     "слава"
+    ],
     "guards": [
      "not_question",
      "not_has:chat_markers",
@@ -615,7 +707,13 @@
      "YES_NO"
     ],
     "max_tokens": 3,
-    "note": "The reply is built by the router (clarify.py): the likeliest action as a question, else what was heard and the kinds of action of this home.",
+    "negatives": [
+     "продолжай про фотосессию",
+     "нет не то",
+     "а попроще",
+     "успокойся ты царапаешься"
+    ],
+    "note": "The reply is built by the router (clarify.py): the likeliest action as a question, else what was heard and the short question (no list of options).",
     "patterns": [
      "..."
     ],
@@ -1219,6 +1317,63 @@
    {
     "action": {
      "args": {
+      "note": "$what",
+      "seconds": "$duration"
+     },
+     "executor": "reminder.offer"
+    },
+    "examples": [
+     {
+      "say": "Полить цветы через пять минут.",
+      "slots": {
+       "duration": 300,
+       "what": "полить цветы"
+      }
+     },
+     {
+      "say": "через час выпить таблетку",
+      "slots": {
+       "duration": 3600,
+       "what": "выпить таблетку"
+      }
+     }
+    ],
+    "guards": [
+     "not_question"
+    ],
+    "id": "reminder.offer",
+    "labels": [
+     "timer",
+     "TIMER",
+     "reminder"
+    ],
+    "negatives": [
+     "включи свет через пять минут",
+     "новости через пять минут",
+     "как полить цветы через пять минут",
+     "полить цветы",
+     "двадцать минут через пять минут"
+    ],
+    "patterns": [
+     "{what} через {duration}",
+     "через {duration} {what}"
+    ],
+    "phase": "pre",
+    "slots": {
+     "duration": {
+      "type": "duration"
+     },
+     "what": {
+      "infinitive": true,
+      "no_time": true,
+      "type": "text"
+     }
+    },
+    "tier": "confirm"
+   },
+   {
+    "action": {
+     "args": {
       "step": 1
      },
      "executor": "speaker.volume"
@@ -1331,7 +1486,7 @@
      "не делай громкость пять"
     ],
     "patterns": [
-     "{set_verb}? (громкост*|звук) (на|до)? {level}",
+     "{set_verb}? (громкост*|~громкость|звук) (на|до)? {level}",
      "{level} громкость",
      "громкость (на|в)? {level}"
     ],
@@ -1875,6 +2030,64 @@
      }
     },
     "tier": "execute"
+   },
+   {
+    "action": {
+     "args": {
+      "percent": "$value",
+      "room": "$room"
+     },
+     "executor": "ha.light_percent_check"
+    },
+    "examples": [
+     {
+      "say": "включи свет на десять процентов",
+      "slots": {
+       "value": 10
+      }
+     },
+     {
+      "say": "включи свет в студии на 10%",
+      "slots": {
+       "room": "studio",
+       "value": 10
+      }
+     }
+    ],
+    "guards": [
+     "not_question"
+    ],
+    "id": "light.brightness_check",
+    "labels": [
+     "LIGHT_CMD",
+     "light",
+     "brightness"
+    ],
+    "negatives": [
+     "включи свет",
+     "включи свет на кухне",
+     "включи свет на сто процентов"
+    ],
+    "patterns": [
+     "{on_verb} {light_words} (в|на)? {room}? (на|до) {value}"
+    ],
+    "phase": "pre",
+    "reply": {
+     "kind": "none"
+    },
+    "slots": {
+     "room": {
+      "type": "rooms"
+     },
+     "value": {
+      "range": [
+       1,
+       99
+      ],
+      "type": "percent"
+     }
+    },
+    "tier": "query"
    },
    {
     "action": {
@@ -2840,7 +3053,26 @@
     "анекдот",
     "шутку",
     "сказку",
-    "стих*"
+    "стих*",
+    "про",
+    "об",
+    "обо",
+    "успокойся",
+    "угомонись",
+    "ты",
+    "кис*",
+    "котик*",
+    "собак*",
+    "нет",
+    "знаю",
+    "ладно",
+    "хм",
+    "подожди",
+    "другой",
+    "другое",
+    "другую",
+    "попроще",
+    "иначе"
    ],
    "cmd_verbs": [
     "=включи",
@@ -3266,5 +3498,5 @@
   "locale": "ru",
   "version": 1
  },
- "source_sha256": "563e267ddcf1de937596617429627e2785c6d7aaf7a73cbcc06426dbf562c164"
+ "source_sha256": "c13ae18cc385aaa0f5baf014e8a0e9fb43c4e11058ba608ec13a72fb49556454"
 }

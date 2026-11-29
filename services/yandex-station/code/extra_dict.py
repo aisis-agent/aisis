@@ -176,7 +176,7 @@ class Dictionary:
         rest = text[end:]
         if entry.context == "standalone" and any(ch.isalnum() for ch in rest):
             return None
-        if entry.context == "address" and not _addressed(rest):
+        if entry.context == "address" and not wake_word.addressed(rest, VOCATIVE):
             return None
         return Hit(entry.id, entry.kind, variant.text, text[start:end], entry.canonical, start, end, entry.layer)
 
@@ -206,16 +206,6 @@ def _only_names_before(prefix: str, taken: list[Hit]) -> bool:
         if fold(match.group()) not in LEAD_INS and fold(match.group()) not in wake_word.lexicon():
             return False
     return not WORD.sub("", prefix).strip(wake_word.SEPARATORS + " \t\r\n")
-
-
-def _addressed(rest: str) -> bool:
-    """What follows a name that is being spoken to: nothing, a stop or comma (the vocative), or directly an imperative of the grammar («Алекса включи свет»)."""
-    if not any(ch.isalnum() for ch in rest):
-        return True
-    if rest.lstrip(" \t\r\n")[:1] in VOCATIVE:
-        return True
-    following = WORD.search(rest)
-    return following is not None and fold(following.group()) in wake_word.command_verbs()
 
 
 def _match(text: str, words: list[re.Match], folded: list[str], first: int, variant: str) -> tuple[int, int] | None:
