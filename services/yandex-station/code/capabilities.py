@@ -5,7 +5,7 @@ lights and air conditioners (`HaActions.rooms_with`), the nearest running timer,
 available, and closes with one example phrase built from a real room; `test_capabilities` reads every example with the grammar, so an
 answer never offers a phrase the stack does not understand. Nothing here changes any state.
 
-One station's follow-up («а ещё?», or the same question again) gets the next group of abilities; the cursor lasts two minutes and is
+One station's follow-up («а ещё?», or the same question again) gets the groups of abilities not yet said (the cursor holds their keys, so a change of the hour band or of availability between the answers neither repeats nor skips one); the cursor lasts two minutes and is
 dropped when the router notes another reply to that station (`forget`). A line the quasar layer answers never reaches the router, so
 the two-minute window is what bounds the cursor in that case.
 """
@@ -111,17 +111,17 @@ def _clause(ability: Ability, facts: Facts, pick: Callable[[list[str]], str]) ->
     return text
 
 
-def render_page(facts: Facts, now: datetime, offset: int, pick: Callable[[list[str]], str]) -> tuple[str, int]:
-    """The answer for the groups from `offset` on, and the offset after them; an offset past the last group is the closing line."""
-    keys = [key for key in order(now.hour) if BY_KEY[key].available(facts)]
-    if offset >= len(keys):
-        return WRAP, len(keys)
-    page = [BY_KEY[key] for key in keys[offset:offset + PAGE]]
+def render_page(facts: Facts, now: datetime, spoken: tuple[str, ...], pick: Callable[[list[str]], str]) -> tuple[str, tuple[str, ...]]:
+    """The answer for the groups not in `spoken` (keys, in the order of the current hour), and every key said so far; nothing left is the closing line."""
+    keys = [key for key in order(now.hour) if BY_KEY[key].available(facts) and key not in spoken]
+    if not keys:
+        return WRAP, spoken
+    page = [BY_KEY[key] for key in keys[:PAGE]]
     items = "; ".join(_clause(ability, facts, pick) for ability in page)
-    text = pick(list(MORE_INTROS if offset else INTROS)).format(items=items)
-    if offset == 0 and facts.home_bound and not facts.home_up:
+    text = pick(list(MORE_INTROS if spoken else INTROS)).format(items=items)
+    if not spoken and facts.home_bound and not facts.home_up:
         text = f"{HOME_DOWN} {text}"
-    return text + EXAMPLE.format(example=page[0].example(facts)), offset + len(page)
+    return text + EXAMPLE.format(example=page[0].example(facts)), spoken + tuple(ability.key for ability in page)
 
 
 TOPIC_TEXT = {
@@ -178,7 +178,7 @@ class Capabilities:
                  monotonic: Callable[[], float] = time.monotonic) -> None:
         self._ha, self._timers, self._skills = ha, timers, skills
         self._now, self._pick, self._monotonic = now, pick, monotonic
-        self._cursor: dict[str, tuple[int, float, str]] = {}    # station -> (next offset, when, the answer it followed)
+        self._cursor: dict[str, tuple[tuple[str, ...], float, str]] = {}    # station -> (keys of the groups said so far, when, the answer it followed)
 
     def forget(self, station: str, said: str) -> None:
         """The station heard `said`: a cursor that followed another line is over."""
@@ -186,7 +186,7 @@ class Capabilities:
         if cursor is not None and cursor[2] != said:
             del self._cursor[station]
 
-    def _fresh(self, station: str) -> tuple[int, float, str] | None:
+    def _fresh(self, station: str) -> tuple[tuple[str, ...], float, str] | None:
         cursor = self._cursor.get(station)
         if cursor is not None and self._monotonic() - cursor[1] > CURSOR_WINDOW_S:
             del self._cursor[station]
@@ -222,9 +222,9 @@ class Capabilities:
         facts = await self.facts()
         if topic is not None:
             return topic_text(topic, facts, self._pick)
-        text, offset = render_page(facts, self._now(), cursor[0] if cursor else 0, self._pick)
+        text, spoken = render_page(facts, self._now(), cursor[0] if cursor else (), self._pick)
         if text == WRAP:
             self._cursor.pop(station, None)
         else:
-            self._cursor[station] = (offset, self._monotonic(), text)
+            self._cursor[station] = (spoken, self._monotonic(), text)
         return text
