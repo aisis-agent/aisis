@@ -503,6 +503,20 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await r.route("st", "повтори")).text, "Сейчас 17 часов 5 минут.")
         self.assertEqual((await r.route("other", "повтори")).kind, "none")
 
+    async def test_repeat_after_a_volume_change_never_says_an_older_reply(self):
+        """The overlay runs a relative volume change and says nothing through the adapter: «повтори» is not the line from before (ticket #134)."""
+        r = router()
+        r.note_reply("st", "Сейчас 17 часов 5 минут.")
+        change = await r.route("quasar", "убавь звук на два", phase="pre", via_quasar=True, device="st")
+        self.assertEqual(change.kind, "volume")
+        got = await r.route("st", "повтори")
+        self.assertEqual(got.kind, "reply")
+        self.assertIn("громкост", got.text)
+        self.assertNotIn("17 часов", got.text)
+        self.assertEqual((await r.route("other", "повтори")).kind, "none")           # another station never heard of it
+        r.note_reply("st", "Сейчас 17 часов 6 минут.")                                  # a later line is the one to repeat again
+        self.assertEqual((await r.route("st", "повтори")).text, "Сейчас 17 часов 6 минут.")
+
     async def test_timers_alarms_and_the_off_state(self):
         timers = FakeTimers()
         r = router(timers=timers)

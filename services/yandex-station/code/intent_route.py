@@ -47,6 +47,7 @@ BUNDLE = Path(__file__).parent / "intent_grammar" / "grammar" / "ru.json"
 REPROMPT_COOLDOWN_S = 60.0     # the «what was heard, what can be asked for» line asks the microphone open once a minute per station: noise cannot loop the speaker
 TIMERS_OFF = "Таймеры и будильники я пока не умею."
 UNSUPPORTED_TEXT = "Этого я пока не умею."              # the plain refusal of a command nobody implements (Jev)
+VOLUME_REPEAT = "Последним была смена громкости, повторять нечего."   # «повтори» after a volume change the overlay ran: the line from before is not what is meant
 TIMER_CANCEL_REMINDER_HINT = "Таймеров нет, есть напоминание. Чтобы отменить его, скажи: отмени напоминание."
 
 MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря")
@@ -143,6 +144,7 @@ class IntentRouter:
     pick: Callable[[list[str]], str] = random.choice
     monotonic: Callable[[], float] = time.monotonic
     last_reply: dict[str, str] = field(default_factory=dict)
+    volume_changed: set[str] = field(default_factory=set)       # devices whose last action was a volume change run by the overlay
     last_reprompt: dict[str, float] = field(default_factory=dict)
     stats: dict[str, int] = field(default_factory=dict)
     pending: dict[str, tuple[str, float]] = field(default_factory=dict)             # station -> (clarification phrase, when)
@@ -247,7 +249,7 @@ class IntentRouter:
         if executor == "skill.weather":
             return self.skills is not None
         if executor == "dialog.repeat_last":
-            return station is None or station in self.last_reply
+            return station is None or station in self.last_reply or station in self.volume_changed
         return True
 
     # ── execution ───────────────────────────────────────────────────────────
@@ -380,6 +382,8 @@ class IntentRouter:
             route = NONE
         route = self._mark_open_dialog(key, route)
         route = dataclasses.replace(route, ms=(time.perf_counter_ns() - started) // 1_000_000)   # a copy: NONE is shared
+        if route.kind == "volume" and key is not None:
+            self.volume_changed.add(key)    # the overlay runs it and says nothing here: «повтори» must not repeat the line from before it
         source = route.source if route.kind != "none" else "none"
         self.stats[source] = self.stats.get(source, 0) + 1
         self._trace(decision, route, via_quasar, station)
@@ -557,6 +561,7 @@ class IntentRouter:
         if text:
             self.capabilities.forget(station, text)
             self.last_reply[station] = text
+            self.volume_changed.discard(station)
             if brain and text.rstrip().endswith("?"):
                 self.brain_asked[station] = self.monotonic()
             else:
@@ -656,7 +661,7 @@ class IntentRouter:
         if executor == "clock.date":
             return date_text(self.now())
         if executor == "dialog.repeat_last":
-            return self.last_reply.get(station)
+            return VOLUME_REPEAT if station in self.volume_changed else self.last_reply.get(station)
         if executor.startswith(TIMER_PREFIXES):
             started = time.monotonic()
             text = await self._timer(executor, args)
