@@ -26,6 +26,8 @@ NO_QUESTION = {"agree": "оба распознавания согласны", "v
                "no-wording": "для этого сомнения нет формулировки вопроса"}
 DIALOG_STATES = {"awaiting_confirm": "ждём «да» или «нет»", "awaiting_choice": "ждём выбор", "awaiting_repeat": "ждём, что сделать",
                  "closed": "диалог закрыт"}
+REGIMES = {"proceed": "обычный путь", "answer": "ответ без вопроса", "ask": "уточнение", "confirm": "подтверждение", "relisten": "переспрос",
+           "none": "без оценки"}
 OUTCOMES = {"accepted": "принято", "denied": "отклонено", "kept": "оставлено как услышано", "cancelled": "отменено",
             "timeout": "ответа не было", "fallthrough": "ответ ушёл обычным путём", "gave_up": "сдались после повторного вопроса", "repeat": "вопрос повторён"}
 CUES = {"noop": "команда ничего не меняет", "contradiction": "противоречит состоянию устройства", "state": "состояние устройства"}
@@ -327,7 +329,9 @@ def ranked_lines(trace: dict, compact: bool = False, answered: str | None = None
     stages = stages_line(trace.get("stages_ms"))
     if stages:
         out.append((4, stages))
-    out.extend(correction_lines(trace.get("correction")))
+    weights = weights_lines(trace.get("weights"))
+    out.extend(weights)
+    out.extend(correction_lines(trace.get("correction"), alternatives=not weights))   # the weighing layer's variants already say what the engine's list says
     for error in trace.get("errors") or []:
         out.append((1, f"⚠ {error}"))
     return out
@@ -421,11 +425,35 @@ def _cue_lines(c: dict) -> list[tuple[int, str]]:
     return out
 
 
-def correction_lines(correction: Any) -> list[tuple[int, str]]:
+def weights_lines(weights: Any) -> list[tuple[int, str]]:
+    """Ranked lines of `trace.weights` (weighing.py, #278): the variants through `alternatives_lines`, the regime and the HIGH threshold, the
+    question a shadow `confirm` would have asked. Shown when the weights were consulted (any regime but `proceed`) or the top reading is below
+    HIGH; a very high single reading shows nothing. Percentages are for diagnostics only; nothing here is ever spoken."""
+    w = mapping(weights)
+    items, regime, high = mappings(w.get("variants")), w.get("regime"), w.get("high")
+    if not items or not isinstance(regime, str):
+        return []
+    top = percent(items[0])
+    if regime == "proceed" and top is not None and number(high) and top >= round(100 * high):
+        return []
+    out = alternatives_lines(items)
+    if not out:
+        return []
+    out[0] = (out[0][0], "🎚 " + out[0][1])
+    decision = f"🎚 решение: {word(REGIMES, regime)}" + (f" · высокий вес от {round(100 * high)}%" if number(high) else "")
+    out.append((2, decision + (" (теневой режим)" if w.get("mode") == "shadow" else "")))
+    line = dialog_line({"ask": w.get("question")}, shadow=True)
+    if line:
+        out.append((1, line))
+    return out
+
+
+def correction_lines(correction: Any, alternatives: bool = True) -> list[tuple[int, str]]:
     """Ranked lines of `trace.correction`: decision and trigger, alternatives, the question with the answer, cues, the second opinion's time."""
     c = mapping(correction)
     out = _decision_line(c)
-    out.extend(alternatives_lines(mappings(c.get("nbest"))))
+    if alternatives:
+        out.extend(alternatives_lines(mappings(c.get("nbest"))))
     line = dialog_line(mapping(c.get("dialog")), shadow=c.get("shadow") is True)
     if line:
         out.append((1, line))
