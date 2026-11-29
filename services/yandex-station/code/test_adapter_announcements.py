@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import json
 import os
+from collections import OrderedDict
 from pathlib import Path
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 import announcement_cache
+import adapter as adapter_module
 from adapter import Adapter
 from test_announcement_cache import audio_fixture, populate
 
@@ -27,6 +29,7 @@ class AdapterAnnouncementTests(unittest.IsolatedAsyncioTestCase):
         self.adapter = Adapter.__new__(Adapter)
         self.adapter.env = {"AISIS_ADAPTER_TOKEN": "test-only-token"}
         self.adapter.tts_limit = asyncio.Semaphore(1)
+        self.adapter.speech_cache = OrderedDict()
         self.adapter.fish_key = Mock(return_value="test-only-key")
         self.adapter._fish_audio = AsyncMock(side_effect=AssertionError("unexpected synthesis"))
         self.adapter._alice_audio = AsyncMock(side_effect=AssertionError("unexpected synthesis"))
@@ -134,6 +137,35 @@ class AdapterAnnouncementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 200)
         await response.read()
         self.adapter._fish_audio.assert_awaited_once_with("ordinary speech")
+
+    async def test_a_repeated_line_is_served_from_the_cache_and_a_changed_voice_or_text_is_not(self):
+        self.adapter._fish_audio.side_effect = None
+        self.adapter._fish_audio.return_value = b"synthesized"
+        self.adapter._encode_speech = AsyncMock(return_value=b"OggS encoded fixture")
+        for text in ("repeated line", "repeated line", "another line"):
+            response = await self.client.post("/v1/audio/speech", headers=self.headers, json={"input": text})
+            self.assertEqual(await response.read(), b"OggS encoded fixture")
+        self.assertEqual([call.args[0] for call in self.adapter._fish_audio.await_args_list], ["repeated line", "another line"])
+        self.settings.return_value = {"tts_voice": "bracho", "alice_voice": "other"}   # the dashboard changed the voice settings
+        await (await self.client.post("/v1/audio/speech", headers=self.headers, json={"input": "repeated line"})).read()
+        self.assertEqual(self.adapter._fish_audio.await_count, 3)
+
+    async def test_the_cache_is_bounded_and_skips_long_lines_and_failures(self):
+        self.adapter._fish_audio.side_effect = None
+        self.adapter._fish_audio.return_value = b"synthesized"
+        self.adapter._encode_speech = AsyncMock(return_value=b"OggS encoded fixture")
+        long_line = "x" * (adapter_module.SPEECH_CACHE_MAX_CHARS + 1)
+        for _ in range(2):
+            await (await self.client.post("/v1/audio/speech", headers=self.headers, json={"input": long_line})).read()
+        self.assertEqual(self.adapter._fish_audio.await_count, 2)
+        for index in range(adapter_module.SPEECH_CACHE_ENTRIES + 5):
+            await (await self.client.post("/v1/audio/speech", headers=self.headers, json={"input": f"line {index}"})).read()
+        self.assertEqual(len(self.adapter.speech_cache), adapter_module.SPEECH_CACHE_ENTRIES)
+        self.adapter._fish_audio.side_effect = web.HTTPBadGateway()
+        failed = await self.client.post("/v1/audio/speech", headers=self.headers, json={"input": "never synthesized"})
+        self.assertEqual(failed.status, 502)
+        await failed.read()
+        self.assertEqual(len(self.adapter.speech_cache), adapter_module.SPEECH_CACHE_ENTRIES)
 
 
 class AdapterConfigurationTests(unittest.TestCase):
