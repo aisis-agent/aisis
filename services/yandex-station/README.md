@@ -821,6 +821,38 @@ production route against the gate (held-out ratchet, emergency safety set, 90 % 
 morning through the harness. `python3 -m intent_grammar nightly run --dry-run` changes nothing outside the day's private working directory. Jev labelling is **opt-in** (`AISIS_NIGHTLY_ARGS=--jev` and `VERCEL_JEV_KEY`
 in `~/.config/aisis/intent-nightly.env`): it sends private utterances to Vercel, so the unit does not enable it. Details: `code/intent_grammar/README.md`, «Nightly loop».
 
+## Fast tier: a Cerebras call for banter and recognition noise
+
+Off by default (`code/fast_tier.py`, design in `docs/research/fast-llm-routing.md`, measurements in `docs/research/fast-llm-bench-2026-11.md` and
+`docs/research/speaker-latency-2026-11-29.md`). A turn that the grammar, arithmetic, the skills and Jev left unanswered waits ~1.7 s for the
+strong brain (Claude). One Cerebras chat completion (`qwen-3.8-27b`, reasoning off, ~0.25 s warm) reads the phrase as **banter** (its own
+one-line reply, checked by code), **garbled** (recognition noise: the clarifier answers at once, instead of a brain call that would say «Повтори?»),
+**command** (a request to operate a device or the player that no deterministic layer recognised, with a command word in it: the brain has no
+tools, so the clarifier answers at once, as it does after the brain gave up) or **escalate** (a fact, advice, an action mixed with a question,
+any doubt: the strong brain answers as without this tier).
+
+| Setting (adapter environment) | Default | Meaning |
+|---|---|---|
+| `AISIS_FAST_TIER` | `off` | `off`: nothing. `shadow`: decide **concurrently** with the brain call, log, never change or delay a reply. `on`: act for the classes of `AISIS_FAST_ACT`; with none named it is `shadow`. |
+| `CEREBRAS_KEY` | unset | Provider key (also `CEREBRAS_API_KEY`). Without it the tier is not used whatever the mode says. Never logged. Kept in `~/.config/aisis/fast-tier.env` (`0600`, drop-in `systemd/aisis-station-adapter.service.d/fast-tier.conf`). |
+| `AISIS_FAST_ACT` | none | Comma list of the classes that may act in `on`: `garbled` and `command` (the clarifier's line, once a minute per station, like Jev's), `banter` (the validated model reply; not within 2 minutes of a strong-brain answer to the same station, not as a short answer to a brain question). |
+| `AISIS_FAST_MODEL`, `AISIS_FAST_EFFORT`, `AISIS_FAST_URL`, `AISIS_FAST_TIMEOUT` | `qwen-3.8-27b`, `none` (`low` for gpt-oss), Cerebras, 0.8 s | Model, reasoning effort, endpoint, per-call budget (can only be lowered). |
+| `AISIS_FAST_SHADOW_DB` | `~/.local/state/aisis/fast-shadow.sqlite3` | Private file: the phrase, the model's candidate and the strong brain's reply per decision, for the owner to label. Never the dialog store, the brain history or the dashboard. |
+| `AISIS_ASR_CORRECT_PROVIDER` | `claude` | `cerebras`: the post-ASR corrector (`asr_correct.py`) uses the same key and `AISIS_FAST_MODEL` instead of Claude Haiku (~0.26 s p50 against ~1.0 s; back-test in the latency document). |
+
+Safety is layered and fails closed: an emergency phrase never reaches the model; a phrase with a fact, advice or action word never gets a fast
+reply, whatever the model says (`fast_tier.denied`); the reply must be short, without digits, Latin script or a claim of an action
+(`fast_tier.validate_reply`); an HTTP error, a timeout, a malformed answer or an open breaker (3 failures, 60 s) is an `escalate`. The
+phrase and the key never reach a log line (`fast_tier ... turn=<10-hex hash>`). `/healthz` `fast` shows the mode, `acting`, the classes, the
+model, the breaker and the counters; the trace of a turn carries `fast {mode, kind, reason, ms, acted}`.
+
+Rollout: `off` → `shadow` → `on` with `AISIS_FAST_ACT=garbled` → add `banter`. Promote a class only when `fast-shadow.sqlite3` shows no
+wrong decision for it over real traffic (for `garbled`: rows with `kind = 'garbled'` whose `brain_unheard` is 0 are the candidates to read).
+Rollback: `AISIS_FAST_TIER=off`, restart `aisis-station-adapter`.
+
+Separately of the tier, `/v1/audio/speech` keeps the last 64 encoded lines of at most 200 characters in memory, so a repeated fixed reply
+skips the synthesis (the first synthesis of a line is unchanged).
+
 ### Claude cache and usage integration
 
 The current adapter checks that its configured command runs `claude_primary.py` and feature-detects `SUPPORTS_CACHE_TELEMETRY` in that pinned immutable router. A co-located browser client keeps its existing text-only payload. With that release installed, the actual owner persona is sent separately on every turn, before dynamic dialog and memory context. Older router releases keep the existing periodic text-injection contract during rollout.

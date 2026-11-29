@@ -12,7 +12,7 @@ from typing import Any
 import ha_action_log
 
 # `skill` is the adapter's own handlers (voice_skills.py: weather, arithmetic, «включи музыку»), aisis code: not a Yandex Alice skill.
-LAYERS = {"grammar": "грамматика", "skill": "встроенный обработчик", "calc": "калькулятор", "jev": "Jev", "brain": "ИИ", "error": "ошибка"}
+LAYERS = {"grammar": "грамматика", "skill": "встроенный обработчик", "calc": "калькулятор", "jev": "Jev", "fast": "быстрая модель", "brain": "ИИ", "error": "ошибка"}
 # `turn` is the adapter call over the processor socket: the phrase as text, after the quasar fast layer let it through.
 VIA = {"turn": "текстовый запрос к адаптеру", "hook": "хук квазара", "hook-shadow": "хук квазара (теневой)"}
 ASKED = {"clarify": "уточнение", "reprompt": "переспрос", "brain": "вопрос ИИ"}
@@ -222,6 +222,12 @@ def jev_line(jev: dict) -> str:
     return f"Jev {jev.get('mode', '?')}: " + " · ".join(str(b) for b in bits if b) + f" · {acted} · {ms_text(jev.get('ms'))}"
 
 
+def fast_line(fast: dict) -> str:
+    acted = "действовала" if fast.get("acted") else ("только решение" if fast.get("mode") == "on" else "тень")
+    bits = [fast.get("kind"), fast.get("reason")]
+    return f"Быстрая модель {fast.get('mode', '?')}: " + " · ".join(str(b) for b in bits if b) + f" · {acted} · {ms_text(fast.get('ms'))}"
+
+
 KEY_REASONS = {"rate_limit": "лимит запросов", "server_unavailable": "сервер недоступен", "transport_unavailable": "нет связи",
                "credential_unavailable": "ключ отклонён", "request_rejected": "запрос отклонён", "billing_unavailable": "нет средств"}
 MONTHS = ("янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек")
@@ -289,7 +295,7 @@ def brain_line(brain: dict, since: float | None = None) -> str:
 
 
 def stages_line(stages: dict | None) -> str:
-    names = {"grammar": "грамматика", "route": "маршрут", "skills": "обработчики", "jev": "Jev", "context": "контекст", "brain": "ИИ"}
+    names = {"grammar": "грамматика", "route": "маршрут", "skills": "обработчики", "jev": "Jev", "fast": "быстрая модель", "context": "контекст", "brain": "ИИ"}
     parts = [f"{names.get(k, k)} {v}" for k, v in (stages or {}).items() if k != "total"]
     if stages and "total" in stages:
         parts.append(f"всего {stages['total']}")
@@ -322,6 +328,8 @@ def ranked_lines(trace: dict, compact: bool = False, answered: str | None = None
         out.append((2, "💬 причина ответа: " + ha_action_log.WHY_RU.get(trace["reply_why"], trace["reply_why"])))
     if trace.get("jev"):
         out.append((3, "🧠 " + jev_line(trace["jev"])))
+    if trace.get("fast"):
+        out.append((3, "⚡ " + fast_line(trace["fast"])))
     if trace.get("brain"):
         out.append((3, "🤖 " + brain_line(trace["brain"], trace.get("ts"))))
     stages = stages_line(trace.get("stages_ms"))
