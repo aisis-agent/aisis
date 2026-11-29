@@ -1425,7 +1425,9 @@ class Adapter:
 
         Called by the quasar container's fast-intent layer; the MA token stays on the
         host (music_airplay.py reads ~/.config/aisis/ma.env). `err: "no_match"`
-        tells the caller to hand the utterance to the brain instead.
+        tells the caller to hand the utterance to the brain instead. «включи студию»
+        is also `no_match` when the home has a light or a room of that name: the library
+        holding a track of the same title does not make it a music request (2026-11-28).
         """
         self.authorize(request)
         body = await request.json()
@@ -1438,6 +1440,9 @@ class Adapter:
         import music_airplay
         # `strict`: the caller guessed this was a bare band name («6 pistols»): artists only, close match only.
         strict = body.get("strict") is True
+        # No kind said («песню», «группу»): the words alone may be anything. Said, the owner asked for music by name.
+        if media_type is None and not strict and self.intents is not None and await self.intents.names_home_thing(query):
+            return web.json_response({"ok": False, "err": "no_match", "why": "home_name"})
         result = await asyncio.get_running_loop().run_in_executor(
             None, lambda: music_airplay.music_play(
                 query.strip(), "artist" if strict else media_type, early_ack=True,

@@ -37,6 +37,7 @@ from intent_grammar.timewords import plural
 from timers import duration_accusative, left_text
 import voice_skills
 import capabilities
+import home_status
 import clarify
 import correction
 import utterance_trace
@@ -47,7 +48,15 @@ BUNDLE = Path(__file__).parent / "intent_grammar" / "grammar" / "ru.json"
 REPROMPT_COOLDOWN_S = 60.0     # the «what was heard, what can be asked for» line asks the microphone open once a minute per station: noise cannot loop the speaker
 TIMERS_OFF = "Таймеры и будильники я пока не умею."
 UNSUPPORTED_TEXT = "Этого я пока не умею."              # the plain refusal of a command nobody implements (Jev)
+VOLUME_REPEAT = "Последним была смена громкости, повторять нечего."   # «повтори» after a volume change the overlay ran: the line from before is not what is meant
+NOTHING_PLAYING = "Сейчас ничего не играет."   # a media key the quasar layer tried first and found no player for; the brain's «Повтори?» is not an answer
+IDLE_KEYS = frozenset(("next", "previous", "pause", "resume"))   # a stop keeps its old path: the brain's «Молчу.» fits it
 TIMER_CANCEL_REMINDER_HINT = "Таймеров нет, есть напоминание. Чтобы отменить его, скажи: отмени напоминание."
+UNKNOWN_DEVICE = "refuse.unknown_device"
+DANGLING_VERB = "asr.dangling_verb"
+REMINDER_OFFER = "reminder.offer"
+LIGHT_PERCENT_CHECK = "ha.light_percent_check"
+HOOK_BUDGET_S = 0.2            # the overlay gives the hook 250 ms: a read that is not done by then is left to the container
 
 MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря")
 WEEKDAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
@@ -143,6 +152,7 @@ class IntentRouter:
     pick: Callable[[list[str]], str] = random.choice
     monotonic: Callable[[], float] = time.monotonic
     last_reply: dict[str, str] = field(default_factory=dict)
+    volume_changed: set[str] = field(default_factory=set)       # devices whose last action was a volume change run by the overlay
     last_reprompt: dict[str, float] = field(default_factory=dict)
     stats: dict[str, int] = field(default_factory=dict)
     pending: dict[str, tuple[str, float]] = field(default_factory=dict)             # station -> (clarification phrase, when)
@@ -165,7 +175,7 @@ class IntentRouter:
         self.capabilities = capabilities.Capabilities(ha=self.ha, timers=self.timers, skills=self.skills, now=self.now,
                                                       pick=self.pick, monotonic=self.monotonic)
         self.clarifier = clarify.Clarifier(self.grammar, lambda text: self.classify(text, fallback=False), self._runs_here, self.home,
-                                           now=lambda: self.now(), monotonic=lambda: self.monotonic(), abilities=self._abilities)
+                                           now=lambda: self.now(), monotonic=lambda: self.monotonic())
         if self.correction_mode in ("shadow", "on"):
             try:
                 self.correction = correction.Correction(self.classify, self._decide_in, self.hypotheses, mode=self.correction_mode,
@@ -179,6 +189,12 @@ class IntentRouter:
         brain's own question, not the quasar hook's call (it has 250 ms and no catalog), and not a phrase the grammar read and declined."""
         return (self.clarify_mode == "on" and not via_quasar and phase is None and not self.asked_a_question(station)
                 and (decision is None or decision.fuzzy or decision.tier == "confirm"))
+
+    def _catch_all(self, decision: Decision | None, phase: str | None, via_quasar: bool, station: str) -> bool:
+        """Only a catch-all answers the turn (or nothing does), and it is the speaker's own turn that the quasar layer has already failed to read:
+        the phrase may still name a light of the catalog that the container's matcher missed."""
+        return (decision is None or decision.tier == "reprompt" or decision.intent == UNKNOWN_DEVICE) \
+            and self._guessable(None, phase, via_quasar, station)
 
     def _decide_in(self, text: str, context: Any) -> Decision | None:
         return self.grammar.decide(text, context=context)
@@ -214,6 +230,8 @@ class IntentRouter:
             return all(self._clause_executable(part, station) for part in decision.parts)
         if decision.tier in ("drop", "canned", "reprompt", "clarify"):
             return True
+        if decision.intent == REMINDER_OFFER:   # a question about a reminder, never the reminder itself
+            return self.timers is not None and not decision.fuzzy
         if decision.tier == "confirm" or decision.fuzzy:
             return False
         return self._executes(decision, via_quasar, station)
@@ -236,6 +254,8 @@ class IntentRouter:
             return via_quasar
         if executor == "music.play":
             return not (action.get("args") or {}).get("query") and self.skills is not None
+        if executor == "media.key":   # the container runs the key itself; one that reached the turn found no player (`_execute` says so)
+            return not via_quasar and (action.get("args") or {}).get("key") in IDLE_KEYS and not (station and self.asked_a_question(station))
         if executor not in ADAPTER_EXECUTORS:
             return False
         if executor == "ha.climate_status" and (action.get("args") or {}).get("bare") and self.status_bare != "on":
@@ -247,7 +267,7 @@ class IntentRouter:
         if executor == "skill.weather":
             return self.skills is not None
         if executor == "dialog.repeat_last":
-            return station is None or station in self.last_reply
+            return station is None or station in self.last_reply or station in self.volume_changed
         return True
 
     # ── execution ───────────────────────────────────────────────────────────
@@ -257,6 +277,21 @@ class IntentRouter:
         decision = self.classify(text, phase)
         self.stats["shadow"] = self.stats.get("shadow", 0) + 1
         return Route("none", intent=decision.intent if decision else None, source="shadow")
+
+    def _joined_rerun(self, key: str, text: str) -> Route | None:
+        """The overlay's own first look at the answer to a clarification question: when the joined phrase is a safe action of the quasar
+        layer, the overlay runs it as if spoken (route `rerun`). Anything else leaves the question open for the turn."""
+        asked = self.pending.get(key)
+        if asked is None or self.monotonic() - asked[1] > CLARIFY_WINDOW_S:
+            return None
+        joined = f"{asked[0]} {text}"
+        decision = self.classify(joined, fallback=False)
+        if decision is None or decision.tier != "execute" or decision.fuzzy or decision.parts or self.executable(decision, via_quasar=False, station=key) \
+                or not correction.executors_of(decision) <= correction.SAFE_EXECUTORS:
+            return None
+        del self.pending[key]
+        utterance_trace.note(joined=joined)
+        return Route("rerun", joined, intent="clarify.rerun", source="grammar")
 
     def _joined_answer(self, station: str, text: str, phase: str | None) -> tuple[Decision, str] | None:
         """The answer to a clarification question («поставь таймер» → «На сколько?» → «на пять минут»), joined to the question."""
@@ -362,13 +397,33 @@ class IntentRouter:
             route = await self._dialog_turn(key, text, via_quasar, rerun, noop)
             if route is not None:
                 self.pending.pop(station, None)   # the dialog took the turn: a clarification asked before is superseded, a bare answer joins nothing
+            if route is None and via_quasar and rerun and key is not None:
+                route = self._joined_rerun(key, text)
             if route is None:
+                heard = text
                 decision = self.classify(text, phase, fallback=not self.asked_a_question(station))
                 decision, text = self._with_joined_answer(station, text, phase, decision)
-                route = await self._run_decision(station, text, decision, via_quasar)
+                # Nothing real read the phrase (no reading, the reprompt, the refusal of an unknown device): the quasar layer matched no name, so
+                # the catalog is read here. A light the words name exactly (glued, apart, another case) is run; a name that is merely close
+                # is asked about below; anything else keeps its answer.
+                named = await self._named_light(text) if self._catch_all(decision, phase, via_quasar, station) else None
+                if named is not None:
+                    route, decision = named, None   # the trace names the call, not the catch-all it replaced
+                else:
+                    route = await self._run_decision(key or station, text, decision, via_quasar)
+                if route.kind == "none" and text != heard and decision is not None and not via_quasar \
+                        and not self.executable(decision, via_quasar=False, station=station):
+                    # the clarification's answer completes a phrase of the quasar layer: it cannot run it from here, so it says what it understood
+                    route = Route("reply", correction.SAY_AGAIN_TEXT.format(phrase=correction.shown(text)), listen=True,
+                                  intent="clarify.say_again", source="grammar")
                 if decision is not None and decision.tier == "clarify":
                     self.pending[station] = (text, self.monotonic())
+                if decision is not None and decision.intent == DANGLING_VERB and route.kind == "reply" and self._guessable(None, phase, via_quasar, station):
+                    route = await self._name_what(station, key, text) or route
                 if route.kind == "none" and self._guessable(decision, phase, via_quasar, station):
+                    route = await self._clarify(station, key, text, floor=clarify.ASK_AT, always=False) or route
+                elif decision is not None and decision.intent == UNKNOWN_DEVICE and route.kind == "reply" and self._guessable(None, phase, via_quasar, station):
+                    # the refusal says the home lacks the device; when the catalog has a name that close to the heard one the quasar layer missed it
                     route = await self._clarify(station, key, text, floor=clarify.ASK_AT, always=False) or route
                 elif route.kind != "none" and decision is not None and decision.tier in ("execute", "query"):
                     self.clarifier.remember(station, text)
@@ -380,6 +435,8 @@ class IntentRouter:
             route = NONE
         route = self._mark_open_dialog(key, route)
         route = dataclasses.replace(route, ms=(time.perf_counter_ns() - started) // 1_000_000)   # a copy: NONE is shared
+        if route.kind == "volume" and key is not None:
+            self.volume_changed.add(key)    # the overlay runs it and says nothing here: «повтори» must not repeat the line from before it
         source = route.source if route.kind != "none" else "none"
         self.stats[source] = self.stats.get(source, 0) + 1
         self._trace(decision, route, via_quasar, station)
@@ -491,10 +548,6 @@ class IntentRouter:
         """The speaker's own turn can run the decision itself (a clarification option must be one a «да» really does)."""
         return self.executable(decision, via_quasar=False, station=station)
 
-    def _abilities(self) -> tuple[str, ...]:
-        """Kinds of action the adapter has besides the home's own: what is configured, in the owner's words."""
-        return (("музыка",) if self.skills is not None else ()) + (("таймер",) if self.timers is not None else ())
-
     def _engine(self) -> correction.Correction | None:
         """The dialog engine; a clarification needs one even when AISIS_CORRECTION is off (then it never consults a second opinion)."""
         if self.correction is None and not self._engine_failed:
@@ -506,10 +559,71 @@ class IntentRouter:
                 LOG.warning("clarify_engine_unavailable class=%s", type(err).__name__)
         return self.correction
 
+    async def _name_what(self, station: str, key: str | None, text: str) -> Route | None:
+        """«выключи» alone: the one lamp that is on or the one paused player as a yes/no question; with several, the short «Что выключить?»
+        (the candidates are not read out), instead of the generic «Что именно?». Nothing runs from here: a spoken yes or a pick runs it.
+        None: the home has nothing for that verb, the generic line stands."""
+        if self.clarify_mode != "on":
+            return None
+        options = await self.clarifier.bare_verb(text)
+        if not options:
+            return None
+        if len(options) == 1:
+            engine = self._engine()
+            offer = None if engine is None or key is None else engine.ask(key, text, options, self.clarifier.question(options),
+                                                                      now=self.monotonic(), via_quasar=False)
+            if offer is None:
+                return None
+            utterance_trace.note(asked="clarify")
+            return Route("reply", offer.say, listen=True, intent="clarify.ask", source="correction")
+        utterance_trace.note(asked="clarify")
+        return Route("reply", self.clarifier.short_question(options), listen=True, intent="clarify.which", source="correction")
+
+    async def _offer_reminder(self, key: str, decision: Decision, via_quasar: bool) -> Route:
+        """«Полить цветы через пять минут» (an infinitive and a time, no «напомни»): the reminder as a yes/no question. A timer is never started
+        from this hearing: the first words of a request can be lost, and a phrase that is not a request would start a timer nobody asked for.
+        A spoken «да» runs the explicit phrase («напомни полить цветы через 5 минут») through the normal route. NONE: no timers, a guess, no dialog."""
+        if self.timers is None or decision.fuzzy:
+            return NONE
+        engine = self._engine()
+        if engine is None:
+            return NONE
+        seconds, note = decision.slots["duration"], decision.slots["what"]
+        when = duration_accusative(int(seconds))
+        option = clarify.Option(phrase=f"напомни {note} через {when}", ask=f"напомнить {note} через {when}", score=1.0, source="grammar",
+                                detail=REMINDER_OFFER, says=(f"напомни {note} через {when}",))
+        offer = engine.ask(key, decision.text, [option], clarify.Clarifier.question([option]), now=self.monotonic(), via_quasar=via_quasar)
+        if offer is None:
+            return NONE
+        utterance_trace.note(asked="clarify")
+        return Route("reply", offer.say, listen=True, intent=REMINDER_OFFER, source="correction")
+
+    async def _named_light(self, text: str) -> Route | None:
+        """«Выключи ультралампу»: the light the words name exactly (`Clarifier.named_light`) is switched as one standard service call and the
+        state read back is said; a light Home Assistant sees unavailable is said to be, nothing is called. None: no light is named that surely."""
+        if self.clarify_mode != "on":
+            return None
+        named = await self.clarifier.named_light(text)
+        if named is None:
+            return None
+        if named.unavailable is not None:
+            return Route("reply", named.unavailable, intent="clarify.unavailable", source="correction")
+        try:
+            done = await self.clarifier.home.act(named.call)
+        except Exception as err:   # ha-cli unreachable: said, never silently dropped
+            LOG.warning("clarify_act_failed class=%s", type(err).__name__)
+            utterance_trace.error("clarify act: " + type(err).__name__)
+            done = clarify.ACT_FAILED
+        return Route("reply", done, intent="clarify.act", source="correction")
+
+    async def names_home_thing(self, query: str) -> bool:
+        """The words of a music request name something of the home or the speaker: no title to play (the adapter's `/music/play`)."""
+        return await self.clarifier.names_home_thing(query)
+
     async def _clarify(self, station: str, key: str | None, text: str, *, floor: float, always: bool, cooldown: bool = False,
                        intent: str = "clarify.nothing", via_quasar: bool = False) -> Route | None:
         """The likeliest actions for a phrase nobody read as ONE short question (dialog opened, microphone kept open), or, when there is none and
-        `always`, a line that says what was heard and which kinds of action exist. Never a request to repeat. None: nothing to say (not `always`,
+        `always`, a line that says what was heard and asks the short question. Never a request to repeat. None: nothing to say (not `always`,
         or `cooldown` and a line was already said to this station inside REPROMPT_COOLDOWN_S: the brain takes the phrase)."""
         clarifier = self.clarifier
         listen = self.allow_reprompt(station) if always else True   # one open-microphone line a minute per station: noise cannot loop the speaker
@@ -525,7 +639,7 @@ class IntentRouter:
                 return Route("reply", offer.say, listen=True, intent="clarify.ask", source="correction")
         if not always:
             return None
-        await clarifier.refresh()   # the kinds of action for the line (a read younger than a few seconds is reused)
+        await clarifier.refresh()   # the live states for the options (a read younger than a few seconds is reused)
         utterance_trace.note(asked="reprompt")
         return Route("reply", clarifier.describe(text), listen=listen, intent=intent, source="correction")
 
@@ -557,6 +671,7 @@ class IntentRouter:
         if text:
             self.capabilities.forget(station, text)
             self.last_reply[station] = text
+            self.volume_changed.discard(station)
             if brain and text.rstrip().endswith("?"):
                 self.brain_asked[station] = self.monotonic()
             else:
@@ -578,6 +693,8 @@ class IntentRouter:
         intent = decision.intent
         if tier == "drop":
             return Route("silent", intent=intent, source="grammar")
+        if intent == REMINDER_OFFER:
+            return await self._offer_reminder(station, decision, via_quasar)
         if tier in ("canned", "reprompt", "clarify"):
             if tier == "reprompt":   # nothing was read: the likeliest actions as a question, else what was heard and what can be asked for
                 return await self._clarify(station, station, decision.text, floor=clarify.FALLBACK_AT, always=True, cooldown=True, intent=intent) or NONE
@@ -585,9 +702,33 @@ class IntentRouter:
             if not line:
                 return NONE
             return Route("reply", line, listen=tier == "clarify", intent=intent, source="grammar")
+        if (decision.action or {}).get("executor") == LIGHT_PERCENT_CHECK:
+            return await self._light_percent_check(station, decision)
         if not self.executable(decision, via_quasar=via_quasar, station=station):
             return self._declined(decision)
         return await self._execute(station, decision, via_quasar)
+
+    async def _light_percent_check(self, station: str, decision: Decision) -> Route:
+        """«Включи свет на 10 процентов» when no light of the resolved room can be dimmed: say which light the speaker understood and that it
+        only has on and off, instead of the container's pointless «Сделать яркость 10 процентов?». Reads only; any other case (a light that
+        dims, an unknown room, Home Assistant slow) leaves the phrase to the container."""
+        if self.ha is None:
+            return NONE
+        args = (decision.action or {}).get("args") or {}
+        try:
+            found = await asyncio.wait_for(self.ha.undimmable_lights(args, station), HOOK_BUDGET_S)
+        except Exception:   # Home Assistant slow or down: the container's own handling stands
+            return NONE
+        percent = args.get("percent")
+        if found is None or not isinstance(percent, (int, float)):
+            return NONE
+        area, names = found
+        percent = int(percent)
+        spoken = home_status.and_list([clarify.accusative(name.lower()) for name in names[:2]])
+        where = home_status.locative(area)
+        text = (f"{where[:1].upper()}{where[1:]} {spoken} нельзя включить на {percent} "
+                f"{plural(percent, 'процент', 'процента', 'процентов')}, только на 100. Или ты имел в виду другой свет?")
+        return Route("reply", text, intent=decision.intent, source="grammar")
 
     def _declined(self, decision: Decision) -> Route:
         """A decision the adapter does not run. Unconfigured timers still answer honestly instead of leaving the brain to
@@ -637,6 +778,8 @@ class IntentRouter:
             return Route("volume", volume=volume_from(decision), intent=intent, source="grammar")
         if executor == "dialog.end":
             return Route("dialog_end", intent=intent, source="grammar")
+        if executor == "media.key":
+            return Route("reply", NOTHING_PLAYING, intent=intent, source="grammar")
         text = await self._adapter_executor(station, decision, executor, args)
         if text is None:
             return NONE
@@ -656,7 +799,7 @@ class IntentRouter:
         if executor == "clock.date":
             return date_text(self.now())
         if executor == "dialog.repeat_last":
-            return self.last_reply.get(station)
+            return VOLUME_REPEAT if station in self.volume_changed else self.last_reply.get(station)
         if executor.startswith(TIMER_PREFIXES):
             started = time.monotonic()
             text = await self._timer(executor, args)

@@ -13,7 +13,8 @@ from adapter import Adapter
 
 GARBLED_PHRASE = "ляля тополя ляля ляля ляля"
 GARBLED_LINE = f"Прозвучало «{GARBLED_PHRASE}», но что сделать, не ясно."
-BANTER_PHRASE = "как тебе дела"
+BANTER_PHRASE = "ты мне нравишься"
+COMMAND_PHRASE = "зажгите люстру"   # a command word that names nothing the deterministic layer or the clarifier can offer
 KEY = "csk-test-only-secret"
 
 
@@ -129,8 +130,8 @@ class AdapterFastTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_command_nobody_implements_gets_the_clarifier_and_the_brain_is_not_called(self):
         adapter = await self.adapter(act="command", post=Scripted(["COMMAND"]))
-        sent = await self.sent(adapter, "ставьте гирлянды на паузу")
-        self.assertTrue(sent["text"].startswith("Прозвучало «ставьте гирлянды на паузу»"))
+        sent = await self.sent(adapter, COMMAND_PHRASE)
+        self.assertTrue(sent["text"].startswith(f"Прозвучало «{COMMAND_PHRASE}»"))
         adapter.turn.assert_not_awaited()
         self.assertEqual(self.rows()[0][1], "command")
 
@@ -162,7 +163,7 @@ class AdapterFastTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(token):
                 adapter = await self.adapter(act="garbled,command,banter", post=Scripted([token]))
                 adapter.fast_strong_at["st1"] = time.monotonic() - 30
-                phrase = "ну а дальше" if token == "COMMAND" else GARBLED_PHRASE
+                phrase = COMMAND_PHRASE if token == "COMMAND" else GARBLED_PHRASE
                 self.assertEqual(await self.spoken(adapter, phrase), "ответ мозга")
                 adapter.turn.assert_awaited_once()
                 adapter.fast_strong_at["st1"] = time.monotonic() - fast_tier.STICKY_S - 1
@@ -247,7 +248,7 @@ class AdapterFastTests(unittest.IsolatedAsyncioTestCase):
             await self.sent(adapter, BANTER_PHRASE)
         joined = "\n".join(yandex.output + fast.output)
         self.assertIn("kind=banter", joined)
-        self.assertNotIn("дела", joined)
+        self.assertNotIn("нравишься", joined)
         self.assertNotIn(KEY, joined)
 
     async def test_healthz_reports_the_mode_classes_and_counters(self):

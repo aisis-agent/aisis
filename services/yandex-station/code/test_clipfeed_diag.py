@@ -216,6 +216,34 @@ class FeedPosts(unittest.TestCase):
         self.assertIn("🔗 %s/session/clip/%s" % (BASE, noise), self.sent[0])
         self.assertIn("🚫 отброшено как не-речь: short", self.sent[0])
 
+    def test_an_action_of_the_next_phrase_of_the_dialog_is_not_the_result_of_the_one_before_it(self):
+        """Recorded 2026-11-28: «Пальцы.» (the owner said «Хватит») was posted with «✅ выполнено: on [лампа]». The lamp was turned on by the
+        next phrase of the same dialog, «Включи свет в студии.», 14 s later. That phrase was younger than the 30 s link_dialogs needs, so it
+        had no dialog yet, the first clip's result window found no closing neighbour and ran its default 45 s over the neighbour's action."""
+        dialog = "7c1d2e3f-0000-4000-8000-000000000001"
+        first = self.archive(self.now - 40, status="sent", transcript="Пальцы.")
+        second_at = self.now - 24
+        self.archive(second_at, status="sent", transcript="Включи свет в студии.")
+        acted_at = second_at + 1.1
+        conn = dialogstore.init_db(self.db)
+        conn.execute("INSERT INTO dialogs(id,station,kind,src,ts_start,ts_end,status,heard,answered,actions) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                     (dialog, "M00ZRW3008RAJG", "voice", "docker:x", self.now - 45, self.now - 20, "serverFinished", "[]", "[]",
+                      '[{"ts":"%s","kind":"действие","text":"on [light.studio_ultra_lamp]","res":""}]'
+                      % time.strftime("%H:%M:%S", time.localtime(acted_at))))
+        conn.commit()
+        conn.close()
+        ha_action_log.Journal(ha_action_log.JOURNAL_PATH).write(
+            {"v": 1, "kind": "action", "ts": acted_at, "id": "a-lamp", "service": "light.turn_on", "entities": ["light.studio_ultra_lamp"],
+             "expect": "turn_on", "before": {"light.studio_ultra_lamp": "off"}, "call": {"status": 200, "ms": 40},
+             "verify": {"result": "ok", "reason": "state_matched", "attempts": 1, "ms": 900, "after": {"light.studio_ultra_lamp": "on"}},
+             "reply": {"status": 200, "why": "verified_state"}, "ms": 950})
+        self.assertEqual(self.feed().tick(), 1)          # only the first phrase has settled; the second is 24 s old
+        (caption,) = self.sent
+        self.assertIn("«Пальцы.»", caption)
+        self.assertNotIn("выполнено", caption)           # the first phrase did nothing: the lamp was the second phrase's
+        self.assertNotIn("light.studio_ultra_lamp", caption)
+        self.assertEqual(self.ledger()[first][0], "sent")
+
     def test_a_broken_diagnostics_lookup_never_keeps_the_clip_from_the_owner(self):
         self.archive(self.now - 119, status="sent", transcript="Напомню, выключить грелку через десять минут.")
         with mock.patch.object(dialogstore, "traces_between", side_effect=sqlite3.OperationalError("locked")):

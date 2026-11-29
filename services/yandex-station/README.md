@@ -387,6 +387,12 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   `AISIS_CLARIFY=on|off` (default `on`; `off` keeps only that line). The Home Assistant access is the one seam `clarify.Home` (`HaHome` over the adapter's ha-cli calls). The trace line carries
   `correction.options` (phrase, score, source) and `asked: clarify`. The persona in `runtime.env` must not forbid guesses: `user_prompt.CAPABILITIES` tells the brain to answer «Непонятно.» and
   `reply_guard.is_unheard` turns that and any bare «Повтори?» into the clarifier's answer. Python-only: restart `aisis-station-adapter`.
+  **A name said exactly runs, a name said nearly asks, a name of the home is never music** (ticket UB-294; 2026-11-28 «Включи студию.» played the library track «Студию» while the home has a light of that
+  name, 2026-11-29 «Выключи ультралампу.» was refused as an unknown device). A light whose catalog name the words give EXACTLY (`clarify.name_keys`: together, apart, with a hyphen, in any case or ending,
+  «лампочка» for «лампа»; the on/off verb at either end; no other word, no negation, no question mark) is switched by one standard service call and the state read back is said; two lights of one name ask,
+  an unavailable light is said to be unavailable (`«Студия сейчас недоступна.»`), and a name that is only near (a voiced consonant, one edit) is still asked about before anything runs. `POST /music/play`
+  with no kind said (`песню`, `группу`) answers `no_match` (the quasar layer then hands the utterance on) for a room, a device kind, a catalog entity name under any spelling or a two-word statement about
+  the speaker («я работаю»): a library title of that name is not a request for music. «Поставь лайк» is answered by the pre-phase intent `refuse.like`. «Хватит» stays the media stop of the quasar layer.
 - **Extra dictionary** (`code/extra_dict.py`, data `code/extra_dict_ru.json`, ticket #268; the runtime layer built from the home's own entity
   names, #269, is the last paragraph of this item): Whisper writes the wake word «Алиса» as another name («Олеса, включи свет.», clip 20261120T235150-330d2a). `wake_word.py` knows the
   grammar's `lexicon.wake` list and one sound rule (within two edits of «алиса», containing «ис», whole segment only), so «Олеса» (no «ис»),
@@ -509,6 +515,9 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   intent or the brain decided. The post and the session page say that in plain Russian and name who answered when the data
   shows it (the adapter's own `turn` record, else the quasar fast intent of the dialog, else the brain turn);
   a phrase with no adapter record at all says why as far as the dialog tells (`trace_view.untraced_reason`).
+  A post's result («✅ выполнено», «🔧 HA …») covers only its own phrase: the window ends at the next phrase of the dialog, also one that is not yet linked to it
+  (`clipfeed.window_end`; a clip is linked 30 s after it was cut, a post goes out after 35 s), so an action of the next phrase is never read as the earlier phrase's
+  (the 2026-11-28 «Пальцы.» post that «turned the lamp on» was the next phrase's «Включи свет в студии.»).
 - **Which quasar log lines are failures**: `dialogstore.is_failure`. A WARN/ERROR line that falls into an open dialog used to
   be that dialog's error. A normal WebSocket close is not (the speaker ends a connection after every exchange and every wake
   word, the deploy smoke checks end theirs): `UniProxy WebSocket closed`, `… (normal): code=…`; `… abnormally: code=…` and every
