@@ -140,7 +140,15 @@ class AdapterRoutingTests(unittest.TestCase):
             async def send_json(self, payload):
                 sent.append(payload)
 
-        asyncio.run(self.adapter._process_turn(Socket(), {"metadata": {"stationId": "a"}, "text": text}))
+        async def turn():
+            try:
+                await self.adapter._process_turn(Socket(), {"metadata": {"stationId": "a"}, "text": text})
+            finally:  # each reply runs in its own loop, so a session opened in it must not outlive it
+                session, self.adapter.hacli_session = self.adapter.hacli_session, None
+                if session is not None:
+                    await session.close()
+
+        asyncio.run(turn())
         return sent[0]["data"]["text"]
 
     def test_skill_turns_never_reach_the_brain(self):

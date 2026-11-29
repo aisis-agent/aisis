@@ -96,13 +96,21 @@ jobs:
       - name: ha-cli command verification (fake Home Assistant, journal, trace lines, isolated clip replay)
         working-directory: services/yandex-station/code
         run: python3 -m unittest test_ha_verify test_ha_action_log test_hacli test_hacli_response_calls test_hacli_verify test_ha_trace_view test_ha_replay
+      - name: voice skills (weather and music turns) and spotter clip archive (real aiohttp gateway route, real ffmpeg decode)
+        working-directory: services/yandex-station/code
+        run: python3 -m unittest test_voice_skills test_spotter_clips
       - name: Claude cache and shared transport integration
         working-directory: services/yandex-station/code
         run: python3 -m unittest test_claude_cache_integration
       - name: quasar intent-grammar overlay patch applier tests
         run: python3 -m unittest discover -s services/yandex-station/overlays/intent-grammar -p "test_*.py"
-      - name: quasar correction-hook overlay patch applier tests (the bun-driven hook behaviour tests skip without bun; run them locally)
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+      - name: quasar correction-hook overlay tests (patch applier plus the bun-driven hook behaviour tests; a missing bun fails the class)
         run: python3 -m unittest discover -s services/yandex-station/overlays/correction-hook -p "test_*.py"
+      - name: speaker-room overlay patch applier tests (original and already-patched baselines)
+        run: python3 -m unittest discover -s services/yandex-station/overlays/speaker-room -p "test_*.py"
       - name: failover watchdog component tests
         run: python3 -m unittest discover -s services/yandex-station/bluegreen -p "test_*.py"
       - name: LAN front network suites (dns relay, watcher, config render, front install, speaker dns, failover exclusion)
