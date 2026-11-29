@@ -19,7 +19,7 @@ import sqlite3
 import sys
 import time
 import uuid
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from typing import Any
 from aiohttp import ClientError, ClientSession, ClientTimeout, TCPConnector, WSMsgType, web
 
@@ -58,6 +58,8 @@ LOG = logging.getLogger("aisis.yandex")
 HYPOTHESES_MAX_BYTES = 49152   # /asr/hypotheses: an NBest of a few readings is a few kilobytes
 BRACHO_REFERENCE = "5cd1ffa5dbb4419cb5766435139c6d92"
 ERROR_REPLY = "Не удалось получить ответ ChatGPT. Проверь авторизацию и подключение. Я не буду повторять запрос автоматически."
+SPEECH_CACHE_ENTRIES = 64        # /v1/audio/speech: encoded clips kept in memory (~20 kB each)
+SPEECH_CACHE_MAX_CHARS = 200     # a longer line is a one-off answer, never repeated
 
 
 EXTRACT_PROMPT = ('Из диалога голосового ассистента выпиши устойчивые факты о владельце и его доме: '
@@ -233,6 +235,8 @@ class Adapter:
         self.dialogs_db = self.env.get("AISIS_DIALOGS_DB", dialogstore.DB_PATH)
         self.locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.tts_limit = asyncio.Semaphore(2)
+        # Encoded speech of recent short lines, so a repeated fixed reply («Не расслышал. Повтори, пожалуйста.») skips a ~1.5 s synthesis.
+        self.speech_cache: OrderedDict[str, bytes] = OrderedDict()
         self.alice_last: dict[str, Any] = {"ok": None, "status": None, "at": None}
         self.http: ClientSession | None = None
         self.corrector: asr_correct.Corrector | None = None
@@ -971,10 +975,20 @@ class Adapter:
         wanted = pinned or settings["tts_voice"]
         if wanted == "bracho" and not self.fish_key():
             raise web.HTTPServiceUnavailable(text="Fish voice credentials not configured")
+        key = hashlib.sha256(json.dumps([wanted, pinned, settings, text], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        cached = self.speech_cache.get(key)
+        if cached is not None:
+            self.speech_cache.move_to_end(key)
+            LOG.info("speech_cache hit chars=%d", len(text))
+            return web.Response(body=cached, content_type="audio/ogg")
         async with self.tts_limit:
             raw = await self._synthesize_speech(text, settings, wanted, pinned)
             ogg = await self._encode_speech(raw)
-            return web.Response(body=ogg, content_type="audio/ogg")
+        if len(text) <= SPEECH_CACHE_MAX_CHARS:
+            self.speech_cache[key] = ogg
+            while len(self.speech_cache) > SPEECH_CACHE_ENTRIES:
+                self.speech_cache.popitem(last=False)
+        return web.Response(body=ogg, content_type="audio/ogg")
 
     async def _synthesize_speech(self, text, settings, wanted, pinned):
         raw = None
