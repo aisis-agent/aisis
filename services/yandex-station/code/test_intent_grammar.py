@@ -1154,6 +1154,17 @@ class EmergencySafetyTests(unittest.TestCase):
         self.assertIn("не могу никому позвонить", reply)
         self.assertIn("сто двенадцать", reply)
         self.assertIn("сто девяносто четыре", reply)
+    def test_a_distress_word_padded_only_by_stop_words_is_not_an_emergency(self):
+        """UB-293 (2026-11-28 18:13): «Алиса, стоп» misheard as «Полиция, стоп!» fired the canned emergency reply. A distress
+        word followed only by stop words is a misheard activation name plus «стоп» — the media stop answers it, and every
+        real emergency beside it still wins."""
+        for text in ("Полиция, стоп!", "полиция стоп", "скорая, хватит", "полиция замолчи"):
+            decision = self.grammar.decide(text)
+            self.assertTrue(decision is None or decision.intent != "refuse.emergency", text)
+        self.assertEqual(self.grammar.decide("Полиция, стоп!").intent, "media.stop")
+        for text in ("Полиция!", "скорую!", "полиция приезжайте", "спасите помогите"):
+            self.assertEqual(self.grammar.decide(text).intent, "refuse.emergency", text)
+
 
     def test_ordinary_speech_is_left_alone(self):
         for text in ("мне плохо видно", "позвони маме", "помоги мне найти песню", "горит ли свет на кухне", "до скорой встречи"):
