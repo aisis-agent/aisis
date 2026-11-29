@@ -9,7 +9,7 @@ quasar dialog id.
 
 Record (JSON, all keys optional except v/ts/via/text):
   v, ts (epoch start), ms (total), via turn|hook|hook-shadow, station, room, text (as routed), layer, outcome
-  layer    what answered: grammar | skill | calc | jev | brain | none (the old path continues) | error
+  layer    what answered: grammar | skill | calc | jev | fast | brain | none (the old path continues) | error
   intent, tier, conf, fuzzy, priority, pattern, slots, executor, args, labels   the grammar's decision (also when declined)
   declined why the decision was not run by the adapter («owner: quasar», «not configured», ...)
   asked    clarify | reprompt | brain: the reply is a question that waits for an answer (`clarify`: the clarifier's question about the likeliest action, clarify.py; `reprompt`: what was heard and the short question); joined: the clarification text this phrase was joined to
@@ -20,6 +20,7 @@ Record (JSON, all keys optional except v/ts/via/text):
            verify {"result": ok|failed|unknown|skipped, "reason", "ms", "after"} (ha-cli's verdict on the device state after the call),
            aid (the ha-cli journal id of the action), ha (Home Assistant's own outcome: HTTP status or error kind), down (outage evidence)
   jev      {"mode", "decision", "reason", "confidence", "ms", "acted"}
+  fast     {"mode": shadow|on, "kind": banter|garbled|command|escalate, "reason", "ms", "acted"}   (fast_tier.py: the Cerebras decision; never the candidate text)
   brain    {"provider", "slot", "model", "attempts": [{"slot", "result", "s"}], "keys": [{"slot", "ok", "until"}], "ms"}   (keys: every Claude key after the turn, `until` the epoch a paused one is let back; trace_view.keys_line shows them)
   stages_ms {"grammar": .., "skills": .., "jev": .., "brain": .., "total": ..}
   errors   [short strings]
