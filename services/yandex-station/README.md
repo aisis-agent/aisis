@@ -377,6 +377,9 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   `AISIS_CLARIFY=on|off` (default `on`; `off` keeps only that line). The Home Assistant access is the one seam `clarify.Home` (`HaHome` over the adapter's ha-cli calls). The trace line carries
   `correction.options` (phrase, score, source) and `asked: clarify`. The persona in `runtime.env` must not forbid guesses: `user_prompt.CAPABILITIES` tells the brain to answer «Непонятно.» and
   `reply_guard.is_unheard` turns that and any bare «Повтори?» into the clarifier's answer. Python-only: restart `aisis-station-adapter`.
+  Repair-dialog fences (tickets 238, 240): after «отмена» (or a polite give-up) of a question about a RISKY action (kettle, sockets, climate, timers) the first later delivery of the same phrase within 60 s is
+  held («Скажите ещё раз: …», `repair.held`) instead of run — a copy of the first sentence that arrives late looks exactly like a deliberate repeat, so the second utterance is the explicit one. A reply that repeats the
+  question's own words is judged on its own words, never on the stored second opinion that opened the question (`Dialog.opening`); a turn that awaits an execution clears only the clarification it found, a newer one survives.
 - **Extra dictionary** (`code/extra_dict.py`, data `code/extra_dict_ru.json`, ticket #268; the runtime layer built from the home's own entity
   names, #269, is the last paragraph of this item): Whisper writes the wake word «Алиса» as another name («Олеса, включи свет.», clip 20261120T235150-330d2a). `wake_word.py` knows the
   grammar's `lexicon.wake` list and one sound rule (within two edits of «алиса», containing «ис», whole segment only), so «Олеса» (no «ис»),
@@ -775,6 +778,9 @@ Three grammar intents answer from live data instead of a fixed line or the langu
   short «состояние … узнать не удаётся».
 - **a bare «кондиционер на втором этаже»** (`home.climate_bare`) is the same answer, in shadow: traced with `declined: … AISIS_STATUS_BARE`, nothing is said, the
   quasar layer's question «Включить или выключить кондиционер наверху?» stands. `AISIS_STATUS_BARE=on` (adapter environment, restart) switches it on.
+  `AISIS_STATUS_BARE=ask` (ticket 222) asks the same question itself instead («Включить или выключить кондиционер наверху?», the floor stays in the remembered phrase for
+  30 s): the next turn's «Включить.» / «Выключить.» / «на обогрев» runs `ha.climate` / `ha.climate_off` on that floor with one verified call, any other turn drops it.
+  «Выключи кондиционер [наверху|в гостиной]» is the grammar rule `climate.off` (`ha.climate_off`, ticket 221); «зале» is the living room for the air conditioner (ticket 229).
 
 Wording is impersonal: no sentence names who switches or does anything. Phrase fixture: `code/intent_grammar/grammar/info-ru.jsonl`. Tests:
 `test_capabilities`, `test_home_status`, `test_ha_status`, `test_info_intents` (CI). Restart: the adapter (it loads the compiled bundle at start); no quasar deploy.

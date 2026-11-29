@@ -111,6 +111,7 @@ class Dialog:
     answered: bool = False                  # any reply was read: a later identical utterance is an answer, not a duplicate delivery
     retried: bool = False                   # the one retry is used (a «повтори», or a «да»/«нет» that the second opinion contradicted)
     canon: str = ""                         # normalised heard text (duplicate delivery and cooldown)
+    opening: tuple[Any, ...] | None = None  # which stored second opinion opened the dialog (its stamp): a reply never takes it as its own evidence
     via_quasar: bool = False                # the question was asked on the quasar hook (not the speaker's own turn): the channel an immediate repeat is judged against
 
     def context(self) -> ActiveContext:
@@ -221,6 +222,7 @@ class Correction:
         self.expired: dict[str, Dialog] = {}               # the dialog whose window ran out, until the next utterance reports it
         self.chains: dict[str, float] = {}                  # station -> until: a repeat was asked, the next doubtful utterance gives up
         self.quiet: dict[tuple[str, str], float] = {}       # (station, normalised phrase) -> until: no new dialog about it
+        self.held: dict[tuple[str, str], float] = {}        # (station, normalised phrase) -> until: a risky phrase the owner cancelled, its next delivery is held once
         self.hints: dict[str, tuple[str, float]] = {}       # station -> (question, asked at): an unanswered question for the brain
         self.describe = describe
 
@@ -254,6 +256,12 @@ class Correction:
         for text in texts:
             self.quiet[(station, self._canon(text))] = now + COOLDOWN_S
 
+    def holds(self, station: str, text: str, now: float) -> bool:
+        """The first delivery of a cancelled risky phrase after the dialog ended is held, not run (a copy that arrives late looks exactly like
+        the owner saying it again on purpose; saying it a second time is explicit). One hold per cancel, for COOLDOWN_S."""
+        until = self.held.pop((station, self._canon(text)), 0.0)
+        return until > now
+
     def _canon(self, text: str) -> str:
         return self.core.normalize(text)
 
@@ -278,6 +286,11 @@ class Correction:
         if not payload:
             return None, None
         return self.core.NBest.from_dict(payload["nbest"]), payload
+
+    @staticmethod
+    def _stamp(payload: dict[str, Any] | None) -> tuple[Any, ...] | None:
+        """What identifies one stored second opinion: the store hands back copies, so the entry is told by its phrase, when it was put and where from."""
+        return None if not payload else (payload.get("text") or payload.get("primary_text"), payload.get("at"), payload.get("source"), payload.get("ms"))
 
     def _cues(self, text: str, noop: Mapping[str, Any] | None) -> tuple[tuple[Any, ...], Any | None]:
         """The no-op cue of the quasar layer as a core `Cue` plus the alternative it argues for (the opposite reading of the text)."""
@@ -392,6 +405,7 @@ class Correction:
             utterance_trace.note(correction={**origin, "decision": "none", "reason": "no-wording"})
             return None
         dialog.via_quasar = via_quasar
+        dialog.opening = self._stamp(payload)
         return self._open(station, text, dialog, origin, chain_until, now)
 
     def _origin(self, text: str, decision: Any, nbest: Any | None, payload: dict[str, Any] | None, cues: tuple[Any, ...]) -> dict[str, Any]:
@@ -546,9 +560,9 @@ class Correction:
         emergency vetoes a reply that runs something (at any posterior, as for a question); one at the policy floor that the dialog
         reads as a different answer (the opposite yes/no, a cancel, the other choice, the heard reading for the alternative) or that is
         speech to drop vetoes the reply too."""
-        nbest, _payload = self.stored(dialog.station, text, now)
-        if nbest is None:
-            return False
+        nbest, payload = self.stored(dialog.station, text, now)
+        if nbest is None or (dialog.opening is not None and self._stamp(payload) == dialog.opening):
+            return False   # no evidence for the reply, or only the opening utterance's own (the reply repeats the question's words)
         selected = self._selected(dialog, decision)
         for hypothesis in nbest.hypotheses:
             if self._canon(hypothesis.text) == self._canon(text):
@@ -592,6 +606,8 @@ class Correction:
             self.mute(station, (dialog.heard, *(r.text for r in dialog.readings)), now)
         elif step.outcome in ("gave_up", "cancelled"):
             self.mute(station, (dialog.heard,), now)
+            if dialog.risky:
+                self.held[(station, self._canon(dialog.heard))] = now + COOLDOWN_S
         self.chains.pop(station, None)
         self._note(dialog, text, step.outcome)
 

@@ -81,6 +81,8 @@ REPLY_NOT_CONFIRMED = "Команду отправил, но не вижу, чт
 REPLY_DEVICE_UNAVAILABLE = "Home Assistant видит это устройство недоступным."
 REPLY_REJECTED = "Home Assistant отклонил команду."
 REPLY_FAILED = "Не удалось выполнить команду умного дома."
+REPLY_AC_OFF = "Кондиционер выключен."
+REPLY_AC_ALREADY_OFF = "Кондиционер уже выключен."
 REPLY_TEMPERATURE = "Ставлю {temp}."
 REPLY_MODE_TEMPERATURE = "{mode}, {temp}."
 REPLY_WARMER = "Делаю теплее, {temp}."
@@ -253,6 +255,7 @@ class HaActions:
             return await self._climate_status(args)
         handler = {
             "ha.climate": self._climate,
+            "ha.climate_off": self._climate_off,
             "ha.climate_delta": self._climate_delta,
             "ha.light_color": self._light_color,
             "ha.light_brightness": self._light_brightness,
@@ -645,6 +648,25 @@ class HaActions:
         if mode_key is None:
             return REPLY_TEMPERATURE.format(temp=_degrees(spoken))
         return REPLY_MODE_TEMPERATURE.format(mode=MODE_NAMES[mode_key].capitalize(), temp=_degrees(spoken))
+
+    async def _climate_off(self, area: str, args: dict, command: _Command) -> str:
+        """«выключи кондиционер»: one verified set_hvac_mode off per unit of the area that does not already report `off`. A unit whose state
+        could not be read is sent the command (an unread state is no proof that it is off)."""
+        plans: list[_Plan] = []
+        for entity in await self._climates(area):
+            if entity.get("state") == "off" and "_unread" not in entity:
+                plans.append(_Plan(entity, True, None, None, sent=False))
+                continue
+            sent, _ = await self._each(command, self._service(command, "climate", "set_hvac_mode",
+                                                              {"entity_id": entity["entity_id"], "hvac_mode": "off"}))
+            if sent:
+                entity["state"] = "off"
+                plans.append(_Plan(entity, False, "off", None))
+        command.raise_failure()
+        await self._settle(command, plans)
+        if command.queued is not None:
+            return REPLY_QUEUED
+        return REPLY_AC_OFF if any(p.sent for p in plans) else REPLY_AC_ALREADY_OFF
 
     async def _climate_delta(self, area: str, args: dict, command: _Command) -> str:
         direction = args.get("direction")

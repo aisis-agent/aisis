@@ -150,7 +150,7 @@ Nothing else is deduplicated: Home Assistant actions and queries run every time.
 that heard it (the HA area of the station's `media_player`, the way the overlay's speaker-room layer reads it); a speaker whose room Home Assistant does
 not tell is asked for the room, never given the living room. Area names reach the Home Assistant template only as an escaped string literal.
 
-An air conditioner that is **off** is switched on by every climate command that reaches the adapter (`ha.climate`, `ha.climate_delta`; ticket
+An air conditioner that is **off** is switched on by every climate command that reaches the adapter (`ha.climate`, `ha.climate_delta`; `ha.climate_off` is the opposite, «выключи кондиционер [наверху|в гостиной]»: one verified `set_hvac_mode off` per unit of the floor named, else of the speaker's own room, a unit that already reports off gets no call; ticket
 195): a mode phrase sets that mode, a setpoint or «теплее»/«холоднее» starts the unit first (heat or cool by where the setpoint sits against the
 room temperature when that is a degree or more away, else the mode the unit reports as `last_hvac_mode`, else automatic), and «включи кондиционер»
 without a mode or temperature starts it in its last mode (a unit that already runs gets no call and the answer says so). The unit is read before

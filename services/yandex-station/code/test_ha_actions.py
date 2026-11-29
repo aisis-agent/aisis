@@ -237,6 +237,37 @@ class Climate(Base):
         self.assertEqual(self.ha.services, [])
 
 
+class ClimateOff(Base):
+    async def test_a_running_unit_gets_one_verified_off_call(self):
+        a = self.make()
+        reply = await a.run("ha.climate_off", {"room": "living"})
+        self.assertEqual(self.svc(), [("climate/set_hvac_mode", {"entity_id": "climate.kondei_1", "hvac_mode": "off"})])
+        self.assertEqual(reply, ha_actions.REPLY_AC_OFF)
+        self.assertEqual(self.ha.states[0]["state"], "off")      # read back, not assumed
+
+    async def test_the_floor_of_the_phrase_is_the_only_floor_touched(self):
+        a = self.make(states=[climate("climate.kondei_1", state="cool"), climate("climate.kondei_2", state="heat")])
+        await a.run("ha.climate_off", {"room": "upstairs"})
+        self.assertEqual(self.svc(), [("climate/set_hvac_mode", {"entity_id": "climate.kondei_2", "hvac_mode": "off"})])
+
+    async def test_a_unit_that_is_off_gets_no_call(self):
+        a = self.make(states=[climate("climate.kondei_1", state="off")])
+        self.assertEqual(await a.run("ha.climate_off", {"room": "living"}), ha_actions.REPLY_AC_ALREADY_OFF)
+        self.assertEqual(self.ha.services, [])
+
+    async def test_a_unit_that_does_not_turn_off_is_not_reported_off(self):
+        a = self.make(apply=False)
+        self.assertEqual(await a.run("ha.climate_off", {"room": "living"}), ha_actions.REPLY_NOT_CONFIRMED)
+
+    async def test_no_room_means_the_speakers_room_and_a_floor_without_a_unit_is_never_replaced(self):
+        a = self.make()
+        await a.run("ha.climate_off", {"room": None})
+        self.assertEqual([b["entity_id"] for _, b in self.svc()], ["climate.kondei_1"])
+        a = self.make()
+        self.assertEqual(await a.run("ha.climate_off", {"room": "kitchen"}), "В комнате «Кухня» нет кондиционера.")
+        self.assertEqual(self.ha.services, [])
+
+
 class ClimateDelta(Base):
     async def test_default_one_degree_up(self):
         a = self.make()

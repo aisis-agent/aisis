@@ -62,11 +62,14 @@ WEEKDAYS = ("понедельник", "вторник", "среда", "четв�
 
 # Executors the adapter runs itself; everything else belongs to the quasar container (or is only a skill label).
 ADAPTER_EXECUTORS = frozenset(("clock.say", "clock.date", "dialog.repeat_last", "timer.start", "timer.cancel",
-                               "timer.remaining", "alarm.set", "alarm.cancel", "reminder.cancel", "ha.climate", "ha.climate_delta",
+                               "timer.remaining", "alarm.set", "alarm.cancel", "reminder.cancel", "ha.climate", "ha.climate_off", "ha.climate_delta",
                                "ha.light_color", "ha.light_brightness", "ha.climate_status", "skill.math", "skill.weather", "skill.capabilities"))
 TIMER_PREFIXES = ("timer.", "alarm.", "reminder.")   # the executors that need the TimerBook
 VOLUME_EXECUTORS = frozenset(("speaker.volume", "speaker.volume_delta"))
 FALLBACK_BAND = -1             # intents with priority below zero are the catch-alls: they read what the skills left
+AC_ASK = "climate.ask"          # the intent name of the question about a bare air-conditioner phrase (AISIS_STATUS_BARE=ask)
+AC_ANSWERS = frozenset(("climate.set", "climate.off"))   # what the next turn may complete it with
+AC_WHERE = {"upstairs": "наверху", "living": "в гостиной", "kitchen": "на кухне", "bedroom": "в спальне", "studio": "в студии", "hall": "в прихожей"}
 CLARIFY_WINDOW_S = 30.0        # how long a clarification question waits for its answer
 BRAIN_QUESTION_WINDOW_S = 300.0   # a question of the brain's is the brain's to continue for this long; hook-answered or quasar-answered lines never reach note_reply, so no line can be relied on to clear it
 STATION_BOUND_PREFIXES = ("ha.", "dialog.repeat_last")   # clauses whose answer depends on the speaking station: a compound with one is never replayed to another utterance's delivery
@@ -155,6 +158,7 @@ class IntentRouter:
     last_reprompt: dict[str, float] = field(default_factory=dict)
     stats: dict[str, int] = field(default_factory=dict)
     pending: dict[str, tuple[str, float]] = field(default_factory=dict)             # station -> (clarification phrase, when)
+    ac_asked: set[str] = field(default_factory=set)             # stations whose pending phrase is a bare air-conditioner phrase this adapter asked about
     brain_asked: dict[str, float] = field(default_factory=dict)                     # station -> when the brain last spoke to it with a question
     memo: tuple[str, "Route", float] | None = None        # the one remembered utterance: (canonical text, its route, when it ran)
     running: dict[str, asyncio.Task["Route"]] = field(default_factory=dict)   # timer/alarm utterances in flight, by canonical text
@@ -162,7 +166,7 @@ class IntentRouter:
     correction_mode: str = "off"        # AISIS_CORRECTION: off | shadow (decide and trace, never speak) | on
     correction_core: Any | None = None  # the stt_cli.hypotheses module (tests pass a fake); None imports the real one
     extra_dict_mode: str = "off"        # AISIS_EXTRA_DICT: off | shadow (log the extra confusables' candidates) | on (the engine decides with them)
-    status_bare: str = "shadow"         # AISIS_STATUS_BARE: shadow (traced, declined; anything but `on`) | on: «кондиционер на втором этаже» alone is answered with the status
+    status_bare: str = "shadow"         # AISIS_STATUS_BARE: shadow (traced, declined) | on: «кондиционер на втором этаже» alone is answered with the status | ask: with «Включить или выключить кондиционер наверху?», the next turn's on/off completes it
     clarify_mode: str = "on"            # AISIS_CLARIFY: on (a phrase nobody read gets the likeliest actions as a question) | off (only the line that says what was heard)
     home: clarify.Home | None = None    # the catalog and the one service call of a clarification option (clarify.HaHome over the adapter's ha-cli access)
     capabilities: capabilities.Capabilities | None = field(default=None, init=False)
@@ -287,12 +291,16 @@ class IntentRouter:
     def _joined_answer(self, station: str, text: str, phase: str | None) -> tuple[Decision, str] | None:
         """The answer to a clarification question («поставь таймер» → «На сколько?» → «на пять минут»), joined to the question."""
         asked = self.pending.pop(station, None)
+        ours = station in self.ac_asked
+        self.ac_asked.discard(station)
         if asked is None or self.monotonic() - asked[1] > CLARIFY_WINDOW_S:
             return None
         joined = f"{asked[0]} {text}"
-        decision = self.classify(joined, phase)
+        decision = self.classify(joined, None if ours else phase)   # the adapter asked, so the adapter runs the answer whatever the hook's phase
         if decision is None or decision.tier not in ("execute", "query"):
             return None
+        if ours and decision.intent not in AC_ANSWERS:
+            return None   # an unrelated turn drops the question; only an on/off/mode on the remembered floor completes it
         return decision, joined
 
     def _timer_action(self, decision: Decision, via_quasar: bool, station: str) -> bool:
@@ -385,9 +393,11 @@ class IntentRouter:
         decision = None
         engine, key = self.correction, device or (None if via_quasar else station)   # a hook that names no device owns no dialog
         try:
+            superseded = self.pending.get(station)   # the clarification this turn finds; one created while the turn awaits is a newer question
             route = await self._dialog_turn(key, text, via_quasar, rerun, noop)
-            if route is not None:
+            if route is not None and self.pending.get(station) is superseded:
                 self.pending.pop(station, None)   # the dialog took the turn: a clarification asked before is superseded, a bare answer joins nothing
+                self.ac_asked.discard(station)
             if route is None and via_quasar and rerun and key is not None:
                 route = self._joined_rerun(key, text)
             if route is None:
@@ -402,6 +412,10 @@ class IntentRouter:
                                   intent="clarify.say_again", source="grammar")
                 if decision is not None and decision.tier == "clarify":
                     self.pending[station] = (text, self.monotonic())
+                    self.ac_asked.discard(station)
+                elif route.intent == AC_ASK:
+                    self.pending[station] = (text, self.monotonic())
+                    self.ac_asked.add(station)
                 if decision is not None and decision.intent == DANGLING_VERB and route.kind == "reply" and self._guessable(None, phase, via_quasar, station):
                     route = await self._name_what(station, key, text) or route
                 if route.kind == "none" and self._guessable(decision, phase, via_quasar, station):
@@ -485,6 +499,8 @@ class IntentRouter:
             step = engine.reply(key, text, now=now, via_quasar=via_quasar, probe=noop is not None)
             if step is not None:
                 return await self._dialog_route(key, step, via_quasar, rerun)
+        if self.correction_mode == "on" and engine.holds(key, text, now):
+            return Route("reply", correction.SAY_AGAIN_TEXT.format(phrase=correction.shown(text)), listen=True, intent="repair.held", source="correction")
         offer = engine.consult(key, text, now=now, via_quasar=via_quasar, noop=noop) if self.correction_mode in ("shadow", "on") else None
         if offer is None or offer.shadow:
             return None
@@ -645,9 +661,21 @@ class IntentRouter:
             return Route("reply", line, listen=tier == "clarify", intent=intent, source="grammar")
         if (decision.action or {}).get("executor") == LIGHT_PERCENT_CHECK:
             return await self._light_percent_check(station, decision)
+        if self.status_bare == "ask" and self.ha is not None and self._bare_ac(decision):
+            return Route("reply", self._ac_question((decision.action or {}).get("args", {}).get("room")), listen=True, intent=AC_ASK, source="grammar")
         if not self.executable(decision, via_quasar=via_quasar, station=station):
             return self._declined(decision)
         return await self._execute(station, decision, via_quasar)
+
+    @staticmethod
+    def _bare_ac(decision: Decision) -> bool:
+        action = decision.action or {}
+        return action.get("executor") == "ha.climate_status" and bool((action.get("args") or {}).get("bare"))
+
+    @staticmethod
+    def _ac_question(room: str | None) -> str:
+        """One short question for a bare «кондиционер на втором этаже»; the floor stays in the remembered phrase, the answer is joined to it."""
+        return "Включить или выключить кондиционер%s?" % (" " + AC_WHERE[room] if room in AC_WHERE else "")
 
     async def _light_percent_check(self, station: str, decision: Decision) -> Route:
         """«Включи свет на 10 процентов» when no light of the resolved room can be dimmed: say which light the speaker understood and that it
