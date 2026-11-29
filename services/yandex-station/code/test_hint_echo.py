@@ -6,6 +6,7 @@ and clip 20261117T222122-e32da8 was «Кондей 2, гирлянда, люст
 import os
 import tempfile
 import unittest
+import unittest.mock
 
 import hint_echo
 import voice_vocab
@@ -43,9 +44,17 @@ class ListEntries(unittest.TestCase):
     def test_an_item_with_a_full_stop_stays_whole(self):
         """The artist «Dr. Dre» and the device «лампа 2.0» must not cut their list short (the rest of it would never be an entry)."""
         hint = hint_echo.Hint.of(["Комнаты: кухня. Устройства: лампа 2.0, гирлянда, люстра. Исполнители: Dr. Dre, Eminem."])
-        self.assertTrue({"кухня", "лампа 2", "гирлянда", "люстра", "dr", "dre", "eminem"} <= hint.items)
+        self.assertTrue({"кухня", "лампа 2 0", "гирлянда", "люстра", "dr dre", "eminem"} <= hint.items)
         self.assertTrue(hint_echo.is_echo("Устройства: лампа 2.0, гирлянда, люстра.", hint))
         self.assertTrue(hint_echo.is_echo("Исполнители: Dr. Dre, Eminem.", hint))
+
+    def test_two_items_with_full_stops_are_a_request_not_an_echo(self):
+        """Ticket #260: «Dr. Dre, Eminem.» is two items (a request for two songs), «Лампа 2.0, гирлянда.» two lamps; they were three pieces."""
+        hint = hint_echo.Hint.of(["Устройства: лампа 2.0, гирлянда, люстра. Исполнители: Dr. Dre, Eminem."])
+        self.assertFalse(hint_echo.is_echo("Dr. Dre, Eminem.", hint))
+        self.assertFalse(hint_echo.is_echo("Лампа 2.0, гирлянда.", hint))
+        self.assertTrue(hint_echo.is_echo("Лампа 2.0, гирлянда, люстра.", hint))   # three items: the real prompt echo is still dropped
+        self.assertTrue(hint_echo.is_echo("Исполнители, Dr. Dre.", hint))
 
 
 class Verdict(unittest.TestCase):
@@ -140,6 +149,51 @@ class PromptFileReading(unittest.TestCase):
         self.assertEqual(reader.read(), "Комнаты: кухня.")
         self.write('WHISPER_INITIAL_PROMPT="Комнаты: кухня, спальня."\n')
         self.assertEqual(reader.read(), "Комнаты: кухня, спальня.")
+
+    def lines_for(self, text):
+        self.write(text)
+        reader = hint_echo.PromptFile(self.path)
+        with self.assertLogs("aisis.stt", level="INFO") as logs:
+            prompt = reader.read()
+            reader.read()   # unchanged file: no second line
+        return prompt, [line.split("stt_prompt_env ")[1] for line in logs.output]
+
+    def test_each_unexpected_format_logs_one_state_line(self):
+        cases = {'WHISPER_INITIAL_PROMPT=Комнаты: кухня.\n': "state=unsupported_format",
+                 "WHISPER_INITIAL_PROMPT='Комнаты: кухня.'\n": "state=unsupported_format",
+                 'WHISPER_INITIAL_PROMPT="Комнаты: кухня." # note\n': "state=unsupported_format",
+                 "OTHER=1\n": "state=no_variable",
+                 'WHISPER_INITIAL_PROMPT="Комнаты: кухня."\n': "state=ok"}
+        for text, state in cases.items():
+            prompt, lines = self.lines_for(text)
+            self.assertEqual(lines, [state], text)
+            self.assertEqual(prompt, "Комнаты: кухня." if state == "state=ok" else "", text)
+
+    def test_an_export_prefix_is_read(self):
+        prompt, lines = self.lines_for('export WHISPER_INITIAL_PROMPT="Комнаты: кухня."\n')
+        self.assertEqual((prompt, lines), ("Комнаты: кухня.", ["state=ok"]))
+
+    def test_a_missing_and_an_unreadable_file_log_once(self):
+        reader = hint_echo.PromptFile(self.path)
+        with self.assertLogs("aisis.stt", level="INFO") as logs:
+            reader.read()
+            reader.read()
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("state=missing", logs.output[0])
+        with open(self.path, "wb") as handle:
+            handle.write(b'WHISPER_INITIAL_PROMPT="\xff"\n')
+        with self.assertLogs("aisis.stt", level="INFO") as logs:
+            reader.read()
+        self.assertIn("state=unreadable", logs.output[0])
+
+    def test_the_default_path_is_under_the_config_dir(self):
+        """A suite that points AISIS_CONFIG_DIR at a temp folder never reads the developer's live prompt."""
+        with unittest.mock.patch.dict(os.environ, {"AISIS_CONFIG_DIR": self.tmp.name}):
+            self.write('WHISPER_INITIAL_PROMPT="Комнаты: кухня."\n')
+            self.assertEqual(str(hint_echo.PromptFile().path), self.path)
+            self.assertEqual(hint_echo.PromptFile().read(), "Комнаты: кухня.")
+        with unittest.mock.patch.dict(os.environ, {"AISIS_CONFIG_DIR": os.path.join(self.tmp.name, "empty")}):
+            self.assertEqual(hint_echo.PromptFile().read(), "")
 
     def test_a_removed_file_forgets_the_prompt(self):
         self.write('WHISPER_INITIAL_PROMPT="Комнаты: кухня."\n')

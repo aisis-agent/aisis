@@ -21,6 +21,7 @@ only.
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 from dataclasses import dataclass
@@ -30,11 +31,14 @@ from voice_vocab import PROMPT_LISTS
 
 DEFAULT_MODE = "shadow"   # log what would be dropped, drop nothing: a request that is only list words is measured before it can be lost
 REJECTED = "hint_echo"    # the gate reason of a dropped transcript
-DEFAULT_PROMPT_ENV = "~/.config/aisis/whisper-prompt.env"
+PROMPT_ENV_NAME = "whisper-prompt.env"
+LOG = logging.getLogger("aisis.stt")
 MIN_PIECES = 2
 MIN_ITEMS_WITHOUT_LABEL = 3
 _PIECE_SEPARATORS = re.compile(r"[,.;:!?…]+")
-_ENV_LINE = re.compile(r'^WHISPER_INITIAL_PROMPT="(.*)"$', re.MULTILINE)
+_ENV_ASSIGNMENT = re.compile(r"^(?:export\s+)?WHISPER_INITIAL_PROMPT=(.*)$", re.MULTILINE)
+_ENV_QUOTED = re.compile(r'"(.*)"')   # what refresh-whisper-prompt.sh writes: the value in double quotes, nothing after it
+_ITEM_SEPARATORS = re.compile(r"[,;]+")
 _NEXT_LIST = r"(?=\s[A-ZА-ЯЁ][\w-]*:|$)"   # a list runs to the next «Label:» or the prompt's end: an item may hold a full stop («Dr. Dre», «лампа 2.0»)
 
 
@@ -56,24 +60,45 @@ class Hint:
             for label, _ in PROMPT_LISTS:
                 for match in re.finditer(re.escape(label) + r":\s*(.*?)" + _NEXT_LIST, prompt):
                     labels.add(fold(label))
-                    items.update(filter(None, (fold(item) for item in _PIECE_SEPARATORS.split(match.group(1)))))   # the pieces of a transcript are cut the same way
+                    items.update(filter(None, (fold(item) for item in _ITEM_SEPARATORS.split(match.group(1)))))   # an item keeps its full stop: «Dr. Dre», «лампа 2.0»
         return cls(frozenset(labels), frozenset(items))
 
 
+def _readings(pieces: list[str], hint: Hint) -> list[tuple[int, bool]]:
+    """Every way to read `pieces` (the transcript cut at commas and full stops) as consecutive list entries, an entry being one piece or several
+    joined («dr» + «dre» is the item «Dr. Dre»): (entries, a label among them) per reading; none when a piece belongs to no entry."""
+    if not pieces:
+        return [(0, False)]
+    found = []
+    for end in range(1, len(pieces) + 1):
+        entry = " ".join(pieces[:end])
+        if entry in hint.labels or entry in hint.items:
+            found += [(count + 1, labelled or entry in hint.labels) for count, labelled in _readings(pieces[end:], hint)]
+    return found
+
+
 def is_echo(text: str, hint: Hint) -> bool:
-    """True when `text` is the prompt's lists read back: only label and item pieces, at least two, a label among them or at least three of them."""
+    """True when `text` is the prompt's lists read back: only label and item entries, at least two, a label among them or at least three of them,
+    under every way the entries can be read (an echo is only dropped when no reading of it is a request)."""
     pieces = [piece for piece in (fold(part) for part in _PIECE_SEPARATORS.split(text)) if piece]
-    if len(pieces) < MIN_PIECES or not all(piece in hint.labels or piece in hint.items for piece in pieces):
-        return False
-    return any(piece in hint.labels for piece in pieces) or len(pieces) >= MIN_ITEMS_WITHOUT_LABEL
+    readings = _readings(pieces, hint)
+    return bool(readings) and all(count >= MIN_PIECES and (labelled or count >= MIN_ITEMS_WITHOUT_LABEL) for count, labelled in readings)
+
+
+def default_prompt_env() -> Path:
+    """Next to the other runtime files, so a suite that isolates AISIS_CONFIG_DIR never reads the live prompt."""
+    return Path(os.environ.get("AISIS_CONFIG_DIR", str(Path.home() / ".config" / "aisis"))) / PROMPT_ENV_NAME
 
 
 class PromptFile:
-    """The initial prompt the wyoming-whisper unit starts with, read from its EnvironmentFile; re-read when the file changes."""
+    """The initial prompt the wyoming-whisper unit starts with, read from its EnvironmentFile; re-read when the file changes.
+    Each change logs one `stt_prompt_env state=...` line (ok, missing, unreadable, no_variable, unsupported_format), so a prompt the guard cannot
+    use is visible instead of a guard that quietly never fires."""
 
     def __init__(self, path: str | None = None):
-        self.path = Path(os.path.expanduser(path or DEFAULT_PROMPT_ENV))
+        self.path = Path(os.path.expanduser(path)) if path else default_prompt_env()
         self.stamp: tuple[int, int] | None = None
+        self.state: str | None = None
         self.prompt = ""
 
     def read(self) -> str:
@@ -82,9 +107,28 @@ class PromptFile:
             status = self.path.stat()
             stamp = (status.st_mtime_ns, status.st_size)
             if stamp != self.stamp:
-                found = _ENV_LINE.search(self.path.read_text(encoding="utf-8"))
-                self.prompt = re.sub(r'\\(["\\])', r"\1", found.group(1)) if found else ""   # refresh-whisper-prompt.sh escapes \ and "
+                self.prompt, state = self._parse(self.path.read_text(encoding="utf-8"))
                 self.stamp = stamp
+                self._note(state, changed=True)
+        except FileNotFoundError:
+            self.stamp, self.prompt = None, ""
+            self._note("missing")
         except (OSError, UnicodeDecodeError):
             self.stamp, self.prompt = None, ""
+            self._note("unreadable")
         return self.prompt
+
+    @staticmethod
+    def _parse(text: str) -> tuple[str, str]:
+        assignments = _ENV_ASSIGNMENT.findall(text)
+        if not assignments:
+            return "", "no_variable"
+        quoted = _ENV_QUOTED.fullmatch(assignments[-1].strip())   # the last assignment wins, as in the unit's environment
+        if quoted is None:
+            return "", "unsupported_format"   # unquoted, single-quoted or text after the closing quote: refresh-whisper-prompt.sh writes none of these
+        return re.sub(r'\\(["\\])', r"\1", quoted.group(1)), "ok"   # refresh-whisper-prompt.sh escapes \ and "
+
+    def _note(self, state: str, changed: bool = False) -> None:
+        if changed or state != self.state:
+            self.state = state
+            LOG.log(logging.INFO if state == "ok" else logging.WARNING, "stt_prompt_env state=%s", state)

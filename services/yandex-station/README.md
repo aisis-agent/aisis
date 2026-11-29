@@ -241,6 +241,11 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   back-test) and `tier_c` (the voice archive, aggregate numbers only) each have `build`, `run --engine NAME --uri tcp://127.0.0.1:PORT` and
   `score`; `latency.py serve|measure` plays clips in real time into an isolated gateway instance (the end of speech is found through the
   gateway's own quiet-frame VAD boost; a clip with no speech has no latency). Every command writes owner-only files. Tests:
+  **Replaying stored audio** (ticket #163): never through the live gateway (port 31121): every session open there pauses the playing TV of the
+  station's room and writes real history, the clip feed and activation statistics. `latency.py serve` and `measure` default to the isolated
+  port 31221 (a gateway with no TV pause, no archive and every file under a throw-away folder) and abort on the live port, a non-loopback host
+  or `AISIS_STT_PORT`'s value unless `--allow-production` is given. A test or script that does wire the TV pause into a gateway sets
+  `AISIS_TVPAUSE_DRY_RUN=1`: it reads the players and logs `dry-run`, and calls no service.
   `python3 -m unittest asr_eval.test_asr_eval_tier_a asr_eval.test_asr_eval_tier_b asr_eval.test_asr_eval_tier_c asr_eval.test_asr_eval_batch asr_eval.test_asr_eval_latency` in `code/`.
   Tier B's acceptance bar is relative (owner decision, ticket #59): over the clips production routes well from the exact text, a candidate
   must not be worse than the current recogniser and must be measurably better (more clips only it gets right, two-sided exact sign test
@@ -287,13 +292,14 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
 - **Recognizer health**: a port or Describe answer proves nothing about Wyoming (2026-11-17: temp WAV writes hit the `/tmp`
   tmpfs user quota, every transcription returned an invalid header, Describe stayed green). The STT gateway's
   `/healthz/asr` transcribes half a second of silence for real with the live language and profile. 503 + error class means the
-  recognizer answered wrongly (hung up, empty or malformed header, error event, no transcript); no verdict: 504 (timeout,
-  refused or unreachable address: slow, contended, starting or gone, which a restart does not fix and which systemd
-  already handles), 202 (live utterances hold a slot), 501 (no usable recognizer address). `aisis-failover` probes it in
-  the background about once a minute (`asr` component) and restarts `wyoming-whisper.service` after two 503s, at most once per 10 minutes (a restart cannot fix a full
-  disk, then the incident alert is what counts); a probe
-  without a verdict (also a dead or older gateway) neither counts nor clears a failure (the `stt` component watches the
-  gateway). Known gap: a recognizer that merely hangs is not restarted by this probe.
+  recognizer answered wrongly (hung up, empty or malformed header, error event, no transcript); 504 means it did not answer (timeout,
+  refused or unreachable address: dead, hung or starting); nothing answering at all (the gateway itself is down or hung) is a failure too.
+  No verdict: 202 (live utterances hold a slot), 404 (a gateway older than the route), 501 (no usable recognizer address). `aisis-failover`
+  probes it in the background about once a minute (`asr` component, ticket #162): two failed probes in a row open an incident with one alert,
+  and for 503 and 504 restart `wyoming-whisper.service` (at most once per 10 minutes: a restart cannot fix a full disk, then the incident alert
+  is what counts); a dead gateway is an alert only (the `stt` component restarts the gateway, and Wyoming is shared with Home Assistant). A
+  crash loop (3 failures among the last 6 probes, with 200s between them) alerts too, without a restart, and closes after a clean window. A
+  probe without a verdict neither counts nor clears a failure.
   The recognizer's temp audio lives in `~/.cache/aisis-asr-tmp` (`wyoming-whisper.service.d/20-disk-tmpdir.conf`:
   `CacheDirectory=` + `TMPDIR`, swept at every start), not on the quota-limited `/tmp`.
 - **Activation word**: the name that woke the station (`wake_word.py`, names = the grammar's `lexicon.wake`) is never request
@@ -358,13 +364,13 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   it is an entry of the prompt's LISTS (the label «Комнаты» / «Устройства» / «Исполнители», or one room, device or artist), there are at
   least two pieces, and a label is among them or there are at least three. The example commands and the climate sentence of the prompt are
   not entries (the recogniser may have heard them, and the on-device spotter transcribes «включи свет» word for word); «кухня, студия» (two
-  rooms) stays a request. The prompt is read from the wyoming-whisper unit's env file (`AISIS_WHISPER_PROMPT_ENV`, default
-  `~/.config/aisis/whisper-prompt.env`, re-read when it changes) plus the `context` prompt sent to an stt-cli recogniser. The audio level is not
+  rooms) stays a request; an item with a full stop («Dr. Dre», «лампа 2.0») is one entry, so «Dr. Dre, Eminem.» is two items and stays a request. The prompt is read from the wyoming-whisper unit's env file (`AISIS_WHISPER_PROMPT_ENV`, default
+  `$AISIS_CONFIG_DIR/whisper-prompt.env`, i.e. `~/.config/aisis/whisper-prompt.env`, re-read when it changes; each change logs one `stt_prompt_env state=` line: `ok`, `missing`, `unreadable`, `no_variable` or `unsupported_format` for an unquoted, single-quoted or trailing-text assignment) plus the `context` prompt sent to an stt-cli recogniser. The audio level is not
   used: the stored noise clip and the owner's real verdicts have the same rms and contrast.
   `AISIS_STT_HINT_ECHO` (in `~/.config/aisis/runtime.env`) picks the mode: `shadow` (the default) only logs
   `stt_hint_echo_shadow would_drop heard=...` and drops nothing; `1` / `enforce` drops it (clip `status='blacklist'`, reason `hint_echo`, the
   cut is dropped like a caption and the session keeps listening); `0` switches it off. Count a shadow period with
-  `journalctl --user -u aisis-station-stt | grep stt_hint_echo_shadow` and compare each line with the owner's clip verdicts before enforcing.
+  `journalctl --user -u aisis-station-stt | grep stt_hint_echo_shadow` and compare each line with the owner's clip verdicts (`clip_truth`) before enforcing: `enforce` is switched on only after that comparison. An enforced echo ends the turn with an empty final (no `rejected`, so no reprompt) when it arrives on finish, during recognition or on the idle flush, too.
   Python-only: restart `aisis-station-stt`.
 - **Proactive clarification** (`code/clarify.py`, ticket #307; owner tg#31635, tg#31640 and tg#32074: «Никаких «повтори». Она должна найти возможные логичные и ожидаемые действия»): the speaker never says a bare «Повтори?».
   A phrase that the grammar, the quasar layer and the skills did not read gets ONE short question about the likeliest action of this home («Поставить телевизор на паузу?», at most two options with «или»,
