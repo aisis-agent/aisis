@@ -481,6 +481,10 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   and «Громкость. Пауза. Дальше.» in the prompt came back as 15 of 59 utterances
   (2026-11-09..15). When HA is unreachable the previous prompt stays (exit 3 from
   `voice_vocab.py prompt`, refresh keeps the env file).
+- **Several speakers**: the STT gateway answers one utterance once when two speakers hear it
+  (`utterance_arbiter.py`, policy in docs/specs/140 «Several speakers in earshot»): loudest
+  session wins, the rest get `rejected: heard_elsewhere`; off by default, `AISIS_STT_DEDUP=1`
+  turns it on.
 - **Clip feed (recognition messages in Telegram)**: `aisis-clipfeed.service` posts
   every heard utterance through the `tg` CLI into the forum topic `tg_topic` of
   `~/.config/aisis/clip_feed.json` (a pin to a `tg_session` that has ended makes
@@ -620,7 +624,7 @@ services/yandex-station/bluegreen/deploy.sh unit adapter /path/to/reviewed/adapt
 ```
 
 The sibling modules the supplied file imports must be next to it: for the adapter `announcement_cache.py` and `hypothesis_store.py`,
-for `unit stt /path/to/reviewed/stt_wyoming.py` `second_opinion.py`, `spotter_clips.py` and `voiceclips.py`. The command checks
+for `unit stt /path/to/reviewed/stt_wyoming.py` `second_opinion.py`, `spotter_clips.py`, `utterance_arbiter.py` and `voiceclips.py`. The command checks
 the sources, backs up every installed file it replaces, installs the companions first, and restarts the unit. A failed health
 check restores the previous files (a module the previous version did not have is removed). Only the stale bytecode of the
 replaced files is invalidated; unrelated modules and files are left alone. A failed restore or restart identifies the retained
