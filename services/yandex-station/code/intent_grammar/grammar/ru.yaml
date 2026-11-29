@@ -488,7 +488,7 @@ intents:
     slots:
       duration: {type: duration}
       # «напомни мне через пять минут» has no note (whom to remind is not one); «… через десять минут или через час» has two times
-      what: {type: text, reject: [мне, нам, ему, ей, им, всем, обоим, обеим, себе, тебе, вам, нему, ней, ним, и, с, со], no_time: true}
+      what: {type: text, reject: [мне, нам, ему, ей, им, всем, только, лично, обоим, обеим, себе, тебе, вам, нему, ней, ним, и, с, со], no_time: true}
     patterns:
       - "напомни (мне)? через {duration} {what}"
       - "напомни (мне)? {what} через {duration}"

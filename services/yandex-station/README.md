@@ -475,6 +475,11 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   next to each of them to the gateway (`POST /spotter-clip`, `spotter_clips.py`), which archives it as a clip with
   `trigger='spotter'` (the transcript is the commands spotter's, not Whisper's) linked to the text dialog nearest in
   time (one of the same station first); the feed posts it like any other utterance, captioned «распознано споттером команд».
+  The gateway also measures the upload with the live VAD (shadow, #271): a recording with no speech in it logs `stt_spotter_silent_shadow clip=… rms=… peak=…` and
+  carries `reason='silent'` and a «🔇 в записи нет звука» line in the feed caption; no action, text or answer changes.
+  A Claude key the router paused for billing (`cooldowns` in the router's `router.sqlite3`, `key_pause.py`) is not probed by the speech corrector until the
+  persisted resume time (a pause the corrector finds itself is written back, 1/3/12/24 h without a provider time); the owner gets one Telegram message per key per
+  pause window (`key-pause-alerts.sqlite3` in `AISIS_CLAUDE_STATE_DIR`), none for skips (#297, #291).
 - **How an utterance was processed (diagnostics, session links)**: the adapter writes one record per call it answers into
   `utterance_traces` of `dialogs.sqlite3` (`utterance_trace.py`; the quasar hook's `/intent/decide` call is `via: hook`,
   the adapter's text request `via: turn`): layer (grammar / skill / calc / jev / brain / error / none; shown as «встроенный обработчик» for `skill`), the grammar's decision with
@@ -643,8 +648,9 @@ never read aloud.
   `/healthz` of the adapter shows the store. The gateway's websocket names its station in the `x-aisis-station` header (the quasar
   fork sets it from the connected speaker's id, UB-277; `?station=` is read too), so the evidence is stored under that station; a
   client that names none (a quasar image from before that fork) is stored for any station. The adapter checks `AISIS_ADAPTER_TOKEN`: give
-  the gateway unit the same value. With speaker enforcement on, the words of a foreign voice (the empty `foreign_voice` final) are
-  never published, however late the opinion arrives, and that final does not wait for the opinion; it is still kept with the clip.
+  the gateway unit the same value. A voice the speaker check calls foreign is served like any guest (spec 140: household defaults,
+  never rejected for not being enrolled): its words and its opinion are published like the owner's. The speaker check scores the request audio alone
+  (never the activation word the wake window cut away), is a hint and never delays the final; the only modes are `off` and `shadow` (a stored `enforce` runs as `shadow`).
   **Shadow only in this change:** nothing reads the stored evidence yet (the consumers arrive with the correction-FSM change), and
   with `AISIS_HYP_ENABLED` unset there is no opinion, hence no publish and no wait.
 - **Spotter path.** `POST /spotter-clip` runs the same decode on the uploaded audio after answering it and publishes with

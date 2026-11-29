@@ -28,7 +28,9 @@ from pathlib import Path
 
 LOG = logging.getLogger("aisis.speakerid")
 
-MODES = ("off", "shadow", "enforce")
+# No «enforce»: spec 140 serves a voice that matches no enrollment with household defaults, so the score is a hint and never a gate.
+# A settings file from before keeps working: its stored «enforce» is no valid mode and falls back to the default (shadow).
+MODES = ("off", "shadow")
 # Cosine at ~1% false-accept on foreign/TV speech with the default model
 # (see RESULTS.md); re-tune from the dashboard after collecting real scores.
 DEFAULT_THRESHOLD = 0.46

@@ -239,7 +239,10 @@ def endpoint_hints(clip: dict) -> list[str]:
     """What closed the clip and whether its start or end may be cut: the usual cause of «Полиция» for «Алиса, …»."""
     cut = CUT_BY.get(clip.get("trigger") or "", "причина закрытия неизвестна")
     if clip.get("trigger") == voiceclips.SPOTTER_TRIGGER:  # no VAD ran: there is no tail or speech length to show, and no wake word to expect
-        return ["✂ %s · длина записи %s с" % (cut, "%.1f" % clip["dur"] if clip.get("dur") is not None else "—")]
+        lines = ["✂ %s · длина записи %s с" % (cut, "%.1f" % clip["dur"] if clip.get("dur") is not None else "—")]
+        if clip.get("reason") == "silent":   # spotter_clips.SILENT_REASON: the upload holds no speech, the speaker acted on its own reading
+            lines.append("🔇 в записи нет звука (rms %s, пик %s): команду колонка распознала сама, ничего не было сказано?" % (clip.get("rms", "—"), clip.get("peak", "—")))
+        return lines
     lines = ["✂ %s · хвост тишины %s мс · речь %s мс из %s с" % (
         cut, clip.get("silence_ms", "—"), clip.get("voiced_ms", "—"), "%.1f" % clip["dur"] if clip.get("dur") is not None else "—")]
     heard = (clip.get("transcript") or "").strip()

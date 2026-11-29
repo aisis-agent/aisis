@@ -279,8 +279,7 @@ class Utterance:
     voiced_rms: float
     floor_rms: float | None      # median RMS of the non-speech frames (None when too few to tell)
     swing: float = 0.0           # p90/p10 of the speech frames' RMS: speech rises and falls, hum/hiss/fan do not
-    lead_pcm: bytes = b""        # the activation word the wake window cut off in front of this utterance: never recognised, still the speaker's voice
-    lead_voiced_ms: int = 0
+    lead_voiced_ms: int = 0      # the cut activation word's speech: counted by the gate for a short request, never heard by the recognizer or the speaker check
     ended_ms: int = 0            # where in the audio handed to the Endpoint the utterance ends, its closing silence included (the stream's own time when nothing was cut from the head)
 
     @property
@@ -297,8 +296,9 @@ class Utterance:
 
     @property
     def speaker_pcm(self):
-        """What the speaker check hears: the activation word (cut from the recognizer's audio) and the utterance, as before the cut existed."""
-        return self.lead_pcm + self.speech_pcm
+        """What the speaker check hears: the request alone. The owner's activation word (cut from the recognizer's audio) is no part of it: a guest
+        who speaks within seconds after the owner's bare wake word would be scored with the owner's name in front of their voice (#181)."""
+        return self.speech_pcm
 
     @property
     def voiced_ms(self):
@@ -535,11 +535,6 @@ def archive_meta(utt, trigger, out):
             "final_ms": None if out.asr_ms is None else utt.trailing_ms + out.asr_ms}
 
 
-def foreign_enforced(speaker):
-    """Did the speaker check reject this voice (enforce mode, verdict foreign)? The final is then the empty `foreign_voice` one."""
-    return bool(speaker) and speaker["mode"] == "enforce" and speaker["verdict"] == "foreign"
-
-
 def final_reply(out, unclear):
     """The final's JSON for an utterance. `unclear` is why an earlier cut was dropped (see finish())."""
     reply = {"text": out.text, "end_of_utt": True}
@@ -549,15 +544,11 @@ def final_reply(out, unclear):
         # The station's end-of-stream final of an utterance dropped earlier: the owner DID speak
         # («да» heard as a lone «Спасибо.»), so the caller may ask again instead of ending the dialog.
         reply["rejected"] = unclear
-    if foreign_enforced(out.speaker):
-        reply = {"text": "", "end_of_utt": True, "rejected": "foreign_voice", "score": out.speaker["score"]}
     return reply
 
 
 class STTGateway:
     SLOTS = 2   # recognitions in flight at once (live utterances; /healthz/asr runs only when none is)
-    # How long, after the recognizer returned, enforce mode waits for a slower speaker check before failing open.
-    SPEAKER_GRACE = 2.0
     SPEAKER_RETRY_AFTER = 60.0
 
     def __init__(self, env=None, vad_factory=None, recognizer=transcribe, verifier=None, tv=None, archive=True, domain_catalog=None, clock=time.monotonic,
@@ -720,19 +711,12 @@ class STTGateway:
         return result
 
     async def speaker_result(self, task, pcm, rate, text):
-        """Collect the check after the recognizer finished: wait only in enforce mode (the verdict is needed)."""
+        """Collect the check after the recognizer finished. The score is a hint, never a gate (spec 140: a voice that matches no enrollment is
+        served with household defaults), so a slow check never delays the final; its row is still recorded when it lands."""
         if not task.done():
-            settings = self.speaker_settings()
-            if settings is None or settings["mode"] != "enforce":
-                # A slow shadow check never delays the final; its row is still recorded when it lands.
-                self.speaker_background.add(task)
-                task.add_done_callback(lambda done: self.speaker_late(done, pcm, rate, text))
-                return None
-            done, _ = await asyncio.wait({task}, timeout=self.SPEAKER_GRACE)
-            if not done:
-                LOG.warning("stt_speaker_slow grace=%.1fs", self.SPEAKER_GRACE)
-                task.cancel()
-                return None
+            self.speaker_background.add(task)
+            task.add_done_callback(lambda done: self.speaker_late(done, pcm, rate, text))
+            return None
         return task.result()
 
     def speaker_late(self, task, pcm, rate, text):
@@ -962,9 +946,9 @@ class STTGateway:
 
     async def collect_opinion(self, out):
         # A name left in the text means the audio holds words the text lacks: the opinion would be about another text. A voice the speaker
-        # check rejects gets the empty `foreign_voice` final: nothing about its words is published, and its final does not wait for them.
+        # check says is foreign is served like any guest (spec 140), so its words are published too.
         out.primary = out.heard if out.rejected else out.text
-        out.publishable = out.rejected is None and bool(out.text) and not foreign_enforced(out.speaker)
+        out.publishable = out.rejected is None and bool(out.text)
         out.opinion, out.pending = await self.hypothesis_collect(out.opinion_task, out.primary, out.publishable)
 
     def archive_outcome(self, utt, trigger, out, request):
@@ -1057,6 +1041,23 @@ class STTGateway:
             self.slots.release()
         return web.json_response({"ok": True, "seconds": round(time.monotonic() - started, 2), "second_opinion": self.second_health()})
 
+    def voiced_ms_of(self, pcm):
+        """How much of a recording the live VAD calls speech: the same Endpoint, gain and minimum a live utterance faces."""
+        try:
+            tuning = self.live_tuning()
+            if self.vad_factory is None:
+                import webrtcvad
+                vad = webrtcvad.Vad(2)
+            else:
+                vad = self.vad_factory()
+            endpoint = Endpoint(vad, silence_ms=tuning.silence_ms, vad_gain=tuning.vad_gain)
+            endpoint.feed(pcm)
+        except Exception as exc:   # a shadow measurement never keeps the recording out of the archive
+            LOG.warning("stt_spotter_vad_failed class=%s", type(exc).__name__)
+            return None
+        voiced = endpoint.speech_frames * FRAME_MS
+        return 0 if voiced < tuning.min_voiced_ms else voiced
+
     async def spotter_clip(self, request):
         """A command the speaker recognised on the device: quasar posts the audio the station uploaded for it (spotter_clips.py)."""
         if not self.archive_enabled:
@@ -1065,7 +1066,7 @@ class STTGateway:
         transcript = unquote(request.headers.get("x-aisis-transcript", ""))
         station, sent_at = request.headers.get("x-aisis-station"), request.headers.get("x-aisis-ts")
         def work():
-            saved, pcm = spotter_clips.archive_decoded(self.db_path(), audio, transcript, station, sent_at)
+            saved, pcm = spotter_clips.archive_decoded(self.db_path(), audio, transcript, station, sent_at, voiced_ms=self.voiced_ms_of)
             try:
                 self.prune_archive()
             except Exception as exc:  # the clip is saved; retention retries on the next one
@@ -1107,7 +1108,7 @@ class STTGateway:
         gate = wake_window.Gate(16000, enabled=False)   # the real one is made when the sample rate arrives
         opened = self.clock()
         window_noted = False
-        name_lead = None   # (audio, voiced ms, where the age of the credit counts from) of the name until the first real utterance after it takes it
+        name_lead = None   # (voiced ms, where the age of the credit counts from) of the name until the first real utterance after it takes it
         fed = 0            # bytes handed to the endpoint: stream time after the cut, whatever the wall clock does (idle waits, stalls)
 
         def elapsed_ms():
@@ -1124,7 +1125,7 @@ class STTGateway:
                              " " + gate.located.detail if gate.located.detail else "")
                 else:
                     unclear = WAKE_ONLY
-                    name_lead = (gate.name, gate.located.voiced_ms, 0)   # `fed` starts behind the cut
+                    name_lead = (gate.located.voiced_ms, 0)   # `fed` starts behind the cut
                     endpoint.prime(gate.removed)
                     LOG.info("stt_wake_window history_ms=%d cut_ms=%d voiced_ms=%d", gate.history, len(gate.removed) * 1000 // (2 * gate.rate),
                              gate.located.voiced_ms)
@@ -1196,14 +1197,14 @@ class STTGateway:
                 # activation event, never recognised, never a post of its own; the request that follows takes its length and voice.
                 LOG.info("stt_wake_position history_ms=%d end_ms=%d voiced_ms=%d", gate.history, utt.ended_ms - utt.trailing_ms, utt.voiced_ms)
                 unclear = WAKE_ONLY
-                name_lead = (utt.speech_pcm, utt.voiced_ms, utt.ended_ms - utt.trailing_ms)   # `fed` starts at the stream's start: the history in front of the name is no wait
+                name_lead = (utt.voiced_ms, utt.ended_ms - utt.trailing_ms)   # `fed` starts at the stream's start: the history in front of the name is no wait
                 self.archive(utt, {"trigger": "vad", "status": voiceclips.ACTIVATION, "reason": "wake_position", "transcript": None})
                 return
             if utt is not None and name_lead is not None and utt.voiced_ms >= LEAD_MIN_OWN_MS \
-                    and fed * 1000 // (2 * utt.rate) - utt.duration_ms - name_lead[2] <= LEAD_MAX_AGE_MS:
+                    and fed * 1000 // (2 * utt.rate) - utt.duration_ms - name_lead[1] <= LEAD_MAX_AGE_MS:
                 # The first stretch of real speech after the cut is the request: it counts the name's length and voice, as the pair did before
                 # the cut. A blip (the VAD's hangover at the cut, a click) or noise the gate rejects neither borrows the name nor uses it up.
-                led = replace(utt, lead_pcm=name_lead[0], lead_voiced_ms=name_lead[1])
+                led = replace(utt, lead_voiced_ms=name_lead[0])
                 if judge(led, tuning) is None:
                     utt, name_lead = led, None
             rejected = judge(utt, tuning) if utt else None

@@ -25,6 +25,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, TCPConnector, WSM
 
 import announcement_cache
 import asr_correct
+import key_pause
 import dialog_context
 import dialogstore
 import extra_dict
@@ -1160,6 +1161,7 @@ class Adapter:
             self.corrector_http = ClientSession(trust_env=False, connector=TCPConnector(keepalive_timeout=120))
             self.corrector = asr_correct.Corrector(lambda: claude.load_credentials(sources),
                 asr_correct.make_post(self.corrector_http, claude), self._catalog,
+                pauses=key_pause.KeyPause(),
                 log_db=self.env.get("AISIS_DIALOGS_DB", str(Path.home()/".local/share/aisis/dialogs.sqlite3")))
             self.warm_task = asyncio.create_task(self._keep_corrector_warm(claude.API_URL))
         return self.corrector
