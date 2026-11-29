@@ -186,7 +186,7 @@ class AdapterFastTests(unittest.IsolatedAsyncioTestCase):
                 started = asyncio.get_running_loop().time()
                 ws = AsyncMock()
                 ws.closed = False
-                await adapter._process_turn(ws, {"text": "про собак", "metadata": {"stationId": "st1"}})
+                await adapter._process_turn(ws, {"text": BANTER_PHRASE, "metadata": {"stationId": "st1"}})
                 self.assertLess(asyncio.get_running_loop().time() - started, 1.0)
                 self.assertEqual(ws.send_json.await_args.args[0]["data"]["text"], "ответ мозга")
                 for task in adapter.fast_pending:
