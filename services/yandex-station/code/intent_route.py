@@ -260,6 +260,21 @@ class IntentRouter:
         self.stats["shadow"] = self.stats.get("shadow", 0) + 1
         return Route("none", intent=decision.intent if decision else None, source="shadow")
 
+    def _joined_rerun(self, key: str, text: str) -> Route | None:
+        """The overlay's own first look at the answer to a clarification question: when the joined phrase is a safe action of the quasar
+        layer, the overlay runs it as if spoken (route `rerun`). Anything else leaves the question open for the turn."""
+        asked = self.pending.get(key)
+        if asked is None or self.monotonic() - asked[1] > CLARIFY_WINDOW_S:
+            return None
+        joined = f"{asked[0]} {text}"
+        decision = self.classify(joined, fallback=False)
+        if decision is None or decision.tier != "execute" or decision.fuzzy or decision.parts or self.executable(decision, via_quasar=False, station=key) \
+                or not correction.executors_of(decision) <= correction.SAFE_EXECUTORS:
+            return None
+        del self.pending[key]
+        utterance_trace.note(joined=joined)
+        return Route("rerun", joined, intent="clarify.rerun", source="grammar")
+
     def _joined_answer(self, station: str, text: str, phase: str | None) -> tuple[Decision, str] | None:
         """The answer to a clarification question («поставь таймер» → «На сколько?» → «на пять минут»), joined to the question."""
         asked = self.pending.pop(station, None)
@@ -364,10 +379,18 @@ class IntentRouter:
             route = await self._dialog_turn(key, text, via_quasar, rerun, noop)
             if route is not None:
                 self.pending.pop(station, None)   # the dialog took the turn: a clarification asked before is superseded, a bare answer joins nothing
+            if route is None and via_quasar and rerun and key is not None:
+                route = self._joined_rerun(key, text)
             if route is None:
+                heard = text
                 decision = self.classify(text, phase, fallback=not self.asked_a_question(station))
                 decision, text = self._with_joined_answer(station, text, phase, decision)
                 route = await self._run_decision(station, text, decision, via_quasar)
+                if route.kind == "none" and text != heard and decision is not None and not via_quasar \
+                        and not self.executable(decision, via_quasar=False, station=station):
+                    # the clarification's answer completes a phrase of the quasar layer: it cannot run it from here, so it says what it understood
+                    route = Route("reply", correction.SAY_AGAIN_TEXT.format(phrase=correction.shown(text)), listen=True,
+                                  intent="clarify.say_again", source="grammar")
                 if decision is not None and decision.tier == "clarify":
                     self.pending[station] = (text, self.monotonic())
                 if route.kind == "none" and self._guessable(decision, phase, via_quasar, station):

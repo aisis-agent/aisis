@@ -517,6 +517,30 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         r.note_reply("st", "Сейчас 17 часов 6 минут.")                                  # a later line is the one to repeat again
         self.assertEqual((await r.route("st", "повтори")).text, "Сейчас 17 часов 6 минут.")
 
+    async def test_the_answer_to_what_joins_a_quasar_owned_intent_reaches_the_overlay_as_a_rerun(self):
+        """«включи» → «Что именно?» → «свет»: the joined phrase is the container's (light.on), so the hook hands it back to run (ticket #136)."""
+        r = router()
+        asked = await r.route("st", "включи")
+        self.assertEqual((asked.kind, asked.intent), ("reply", "asr.dangling_verb"))
+        got = await r.route("quasar", "свет", phase="pre", via_quasar=True, rerun=True, device="st")
+        self.assertEqual((got.kind, got.text), ("rerun", "включи свет"))
+        again = await r.route("quasar", "свет", phase="pre", via_quasar=True, rerun=True, device="st")
+        self.assertEqual(again.kind, "none")                      # the question was answered once
+
+    async def test_an_overlay_without_rerun_keeps_the_question_for_the_turn_which_names_the_phrase(self):
+        r = router()
+        await r.route("st", "включи")
+        self.assertEqual((await r.route("quasar", "свет", phase="pre", via_quasar=True, device="st")).kind, "none")
+        got = await r.route("st", "свет")
+        self.assertEqual((got.kind, got.listen), ("reply", True))
+        self.assertIn("включи свет", got.text.lower())
+
+    async def test_a_joined_risky_action_is_never_rerun_by_the_overlay(self):
+        r = router()
+        await r.route("st", "выключи")
+        got = await r.route("quasar", "чайник", phase="pre", via_quasar=True, rerun=True, device="st")
+        self.assertEqual(got.kind, "none")
+
     async def test_timers_alarms_and_the_off_state(self):
         timers = FakeTimers()
         r = router(timers=timers)
