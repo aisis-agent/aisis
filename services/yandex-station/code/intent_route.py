@@ -174,7 +174,7 @@ class IntentRouter:
         self.capabilities = capabilities.Capabilities(ha=self.ha, timers=self.timers, skills=self.skills, now=self.now,
                                                       pick=self.pick, monotonic=self.monotonic)
         self.clarifier = clarify.Clarifier(self.grammar, lambda text: self.classify(text, fallback=False), self._runs_here, self.home,
-                                           now=lambda: self.now(), monotonic=lambda: self.monotonic(), abilities=self._abilities)
+                                           now=lambda: self.now(), monotonic=lambda: self.monotonic())
         if self.correction_mode in ("shadow", "on"):
             try:
                 self.correction = correction.Correction(self.classify, self._decide_in, self.hypotheses, mode=self.correction_mode,
@@ -532,10 +532,6 @@ class IntentRouter:
         """The speaker's own turn can run the decision itself (a clarification option must be one a «да» really does)."""
         return self.executable(decision, via_quasar=False, station=station)
 
-    def _abilities(self) -> tuple[str, ...]:
-        """Kinds of action the adapter has besides the home's own: what is configured, in the owner's words."""
-        return (("музыка",) if self.skills is not None else ()) + (("таймер",) if self.timers is not None else ())
-
     def _engine(self) -> correction.Correction | None:
         """The dialog engine; a clarification needs one even when AISIS_CORRECTION is off (then it never consults a second opinion)."""
         if self.correction is None and not self._engine_failed:
@@ -548,14 +544,15 @@ class IntentRouter:
         return self.correction
 
     async def _name_what(self, station: str, key: str | None, text: str) -> Route | None:
-        """«выключи» alone: the lamps that are on, a player that is paused, as one question (two options) or one list to pick from, instead of the
-        generic «Что именно?». Nothing runs from here: a spoken yes or a pick runs it. None: the home has nothing for that verb, the generic line stands."""
+        """«выключи» alone: the one lamp that is on or the one paused player as a yes/no question; with several, the short «Что выключить?»
+        (the candidates are not read out), instead of the generic «Что именно?». Nothing runs from here: a spoken yes or a pick runs it.
+        None: the home has nothing for that verb, the generic line stands."""
         if self.clarify_mode != "on":
             return None
         options = await self.clarifier.bare_verb(text)
         if not options:
             return None
-        if len(options) <= 2:
+        if len(options) == 1:
             engine = self._engine()
             offer = None if engine is None or key is None else engine.ask(key, text, options, self.clarifier.question(options),
                                                                       now=self.monotonic(), via_quasar=False)
@@ -564,12 +561,12 @@ class IntentRouter:
             utterance_trace.note(asked="clarify")
             return Route("reply", offer.say, listen=True, intent="clarify.ask", source="correction")
         utterance_trace.note(asked="clarify")
-        return Route("reply", self.clarifier.list_question(options), listen=True, intent="clarify.list", source="correction")
+        return Route("reply", self.clarifier.short_question(options), listen=True, intent="clarify.which", source="correction")
 
     async def _clarify(self, station: str, key: str | None, text: str, *, floor: float, always: bool, cooldown: bool = False,
                        intent: str = "clarify.nothing", via_quasar: bool = False) -> Route | None:
         """The likeliest actions for a phrase nobody read as ONE short question (dialog opened, microphone kept open), or, when there is none and
-        `always`, a line that says what was heard and which kinds of action exist. Never a request to repeat. None: nothing to say (not `always`,
+        `always`, a line that says what was heard and asks the short question. Never a request to repeat. None: nothing to say (not `always`,
         or `cooldown` and a line was already said to this station inside REPROMPT_COOLDOWN_S: the brain takes the phrase)."""
         clarifier = self.clarifier
         listen = self.allow_reprompt(station) if always else True   # one open-microphone line a minute per station: noise cannot loop the speaker
@@ -585,7 +582,7 @@ class IntentRouter:
                 return Route("reply", offer.say, listen=True, intent="clarify.ask", source="correction")
         if not always:
             return None
-        await clarifier.refresh()   # the kinds of action for the line (a read younger than a few seconds is reused)
+        await clarifier.refresh()   # the live states for the options (a read younger than a few seconds is reused)
         utterance_trace.note(asked="reprompt")
         return Route("reply", clarifier.describe(text), listen=listen, intent=intent, source="correction")
 

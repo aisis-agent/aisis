@@ -86,7 +86,7 @@ class IncidentTests(ClarifyCase):
         said, listen = await self.spoken(adapter, "нет")
         self.assertEqual(self.paused_calls(), [])
         self.assertNotIn("повтор", said.lower())
-        self.assertIn("свет", said.lower())            # the kinds of action this home has, from its catalog
+        self.assertEqual(said, "Тогда что сделать?")   # no list of the home's kinds of action: it only costs speech time
         self.assertTrue(listen)
 
     async def test_a_paused_tv_is_offered_to_continue_not_to_pause(self):
@@ -153,16 +153,14 @@ class BareVerbTests(ClarifyCase):
         self.assertEqual(self.off_calls(), [])
         self.assertNotIn("повтор", said.lower())
 
-    async def test_several_lamps_on_are_named_and_the_owner_picks_one(self):
+    async def test_several_lamps_on_ask_the_short_question_without_listing_them(self):
         for name in ("light.hall", "light.kitchen", "light.bed"):
             self.fake.states[name] = ha_fakes.entity(name, "on", friendly_name={"light.hall": "Свет в прихожей", "light.kitchen": "Свет на кухне",
                                                                                 "light.bed": "Свет в спальне"}[name])
         adapter = await self.adapter()
         said, listen = await self.spoken(adapter, "выключи")
         self.assertTrue(listen)
-        self.assertTrue(said.startswith("Что выключить:"), said)
-        for named in ("лампу в студии", "прихожей", "кухне"):
-            self.assertIn(named, said)
+        self.assertEqual(said, "Что выключить?")                  # the lamps are not read out
         self.assertEqual(self.off_calls(), [])
 
     async def test_a_bare_on_offers_the_paused_player_and_nothing_else(self):
@@ -184,8 +182,7 @@ class NothingToOfferTests(ClarifyCase):
         adapter = await self.adapter(brain="Повтори?")
         said, _ = await self.spoken(adapter, "мумба юмба тарабарщина")
         self.assertIn("мумба юмба тарабарщина", said)
-        for kind in ("свет", "телевизор", "кондиционер"):   # the live catalog's kinds
-            self.assertIn(kind, said)
+        self.assertEqual(said, "Прозвучало «мумба юмба тарабарщина», но что сделать, не ясно.")
         self.assertNotIn("повтор", said.lower())
 
     async def test_a_brain_answer_that_is_an_answer_is_kept(self):
@@ -195,8 +192,7 @@ class NothingToOfferTests(ClarifyCase):
     async def test_a_turn_without_speech_says_so_and_what_can_be_done(self):
         adapter = await self.adapter()
         said, _ = await self.spoken(adapter, "")
-        self.assertIn("ничего", said.lower())
-        self.assertIn("свет", said)
+        self.assertEqual(said, "Ничего не расслышал. Что сделать?")
         self.assertNotIn("повтор", said.lower())
 
     async def test_an_unreachable_home_still_gets_a_line_that_names_what_was_heard(self):

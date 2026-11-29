@@ -2,7 +2,7 @@
 
 When the grammar, the quasar layer and the skills read nothing (or the brain says it did not understand), the speaker looks for what
 the owner most plausibly meant and asks ONE short question about it («Поставить телевизор на паузу?»; two options at most). The
-answer goes through the repair dialog (correction.py): «да» runs the option, a choice word picks one, «нет» offers the kinds of action
+answer goes through the repair dialog (correction.py): «да» runs the option, a choice word picks one, «нет» asks what to do instead
 this home has. Nothing runs from a guess without that spoken «да».
 
 Evidence, all of it real (nothing is made up that the home or the grammar does not have):
@@ -304,15 +304,13 @@ class Clarifier:
     """Candidates for an unread phrase of one speaker, from the home, the grammar and the dialog."""
 
     def __init__(self, grammar: Grammar, classify: Callable[[str], Decision | None], executable: Callable[[Decision, str], bool],
-                 home: Home | None = None, *, now: Callable[[], datetime], monotonic: Callable[[], float],
-                 abilities: Callable[[], Sequence[str]] = lambda: ()) -> None:
+                 home: Home | None = None, *, now: Callable[[], datetime], monotonic: Callable[[], float]) -> None:
         self.grammar = grammar
         self.classify = classify
         self.executable = executable
         self.home = home
         self.now = now
         self.monotonic = monotonic
-        self.abilities = abilities
         self.words = Words(grammar.groups)
         self.recent: dict[str, list[tuple[float, list[str]]]] = {}
         self._pinned: list[tuple[str, str, Decision]] | None = None
@@ -442,13 +440,9 @@ class Clarifier:
         return found
 
     @staticmethod
-    def list_question(options: Sequence[Option]) -> str:
-        """«Что выключить: лампу в студии, свет на кухне или свет в спальне?» for more options than a choice holds (three named, then «или другое»)."""
-        verb = options[0].ask.partition(" ")[0]
-        named = [option.ask.partition(" ")[2] for option in options[:3]]
-        if len(options) > 3:
-            return f"Что {verb}: {', '.join(named)} или другое?"
-        return f"Что {verb}: {_or_list(named)}?"
+    def short_question(options: Sequence[Option]) -> str:
+        """«Что выключить?» for several candidates of a lone verb: they are not read out, the answer picks one."""
+        return f"Что {options[0].ask.partition(' ')[0]}?"
 
     # -- wording ---------------------------------------------------------------
     @staticmethod
@@ -460,7 +454,7 @@ class Clarifier:
 
     async def refresh(self, max_age: float = CATALOG_MAX_AGE_S) -> Sequence[Entity]:
         """The catalog with the live states; a read younger than `max_age` is reused (a turn that reaches the brain must not wait for Home Assistant
-        twice), the last good copy when Home Assistant does not answer (it names the kinds of action)."""
+        twice), the last good copy when Home Assistant does not answer (the last known states still help a question)."""
         if self.home is not None and (not self._entities or self.monotonic() - self._read_at > max_age):
             try:
                 self._entities = tuple(await self.home.entities())
@@ -469,27 +463,15 @@ class Clarifier:
                 LOG.warning("clarify_home_unavailable class=%s", type(err).__name__)
         return self._entities
 
-    def kinds(self) -> tuple[str, ...]:
-        """The kinds of action this home has, in the owner's words: from the last read catalog and the abilities the adapter has."""
-        domains = {entity.domain for entity in self._entities}
-        found: list[str] = []
-        if "light" in domains:
-            found.append("свет")
-        if any(entity.entity_id.startswith("climate.") for entity in self._entities):
-            found.append("кондиционер")
-        found += [fold(entity.name) for entity in self._entities if entity.domain == "media_player" and entity.name][:2]
-        found += list(self.abilities())
-        return tuple(dict.fromkeys(found))[:5]
-
     def describe(self, heard_text: str, denied: bool = False) -> str:
-        """What the speaker says when no option is left: what was heard (or that nothing was) and what can be asked for. No request to repeat."""
+        """What the speaker says when no option is left: what was heard (or that nothing was), and the short question. No request to repeat and
+        no list of what could be done (the owner knows his home; a list only costs speech time)."""
         spoken = heard_text.strip(" .,!?…;:-—«»\"'")[:MAX_HEARD_CHARS]
-        kinds = self.kinds()
         if denied:
-            return f"Тогда что сделать: {_or_list(kinds)}?" if kinds else "Тогда что сделать?"
+            return "Тогда что сделать?"
         if not spoken:
-            return f"Ничего не расслышал. Что сделать: {_or_list(kinds)}?" if kinds else "Ничего не расслышал. Что сделать?"
-        return f"Прозвучало «{spoken}», но что сделать, не ясно: {_or_list(kinds)}?" if kinds else f"Прозвучало «{spoken}», но что сделать, не ясно."
+            return "Ничего не расслышал. Что сделать?"
+        return f"Прозвучало «{spoken}», но что сделать, не ясно."
 
 
 _VALUE_SLOTS = frozenset(("number", "ordinal", "percent", "delta", "duration", "clock", "text", "word"))
@@ -520,7 +502,3 @@ def _says(phrase: str, name: tuple[str, ...]) -> tuple[str, ...]:
     """What a reply may say to pick this option: the whole phrase, the device's name, the verb."""
     head = phrase.partition(" ")[0]
     return tuple(dict.fromkeys(item for item in (phrase, " ".join(name), head) if item))
-
-
-def _or_list(items: Sequence[str]) -> str:
-    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " или " + items[-1]

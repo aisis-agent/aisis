@@ -853,7 +853,7 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.spoken(adapter, "да"), "про собак — да, расскажу")     # the brain, not «Не расслышал»
         self.assertEqual(adapter.turn.await_count, 2)
         self.assertEqual(await self.spoken(adapter, "Громкость."), "Какую громкость поставить?")   # the grammar's question
-        self.assertEqual(await self.spoken(adapter, "голи со спортом"), "Прозвучало «голи со спортом», но что сделать, не ясно: музыка?")
+        self.assertEqual(await self.spoken(adapter, "голи со спортом"), "Прозвучало «голи со спортом», но что сделать, не ясно.")
         self.assertEqual(adapter.turn.await_count, 2)
         self.assertEqual(adapter.intents.brain_asked, {})
 

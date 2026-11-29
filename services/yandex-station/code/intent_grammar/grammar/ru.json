@@ -599,7 +599,7 @@
      "ASR_GARBAGE"
     ],
     "max_tokens": 6,
-    "note": "The reply is built by the router (clarify.py): the likeliest action as a question, else what was heard and the kinds of action of this home.",
+    "note": "The reply is built by the router (clarify.py): the likeliest action as a question, else what was heard and the short question (no list of options).",
     "patterns": [
      "... (а|и|но|чтобы|что|как|если|потому|или|в|на|с|к|по|из|для|про|у|о) (ты)?"
     ],
@@ -629,7 +629,7 @@
      "а попроще",
      "успокойся ты царапаешься"
     ],
-    "note": "The reply is built by the router (clarify.py): the likeliest action as a question, else what was heard and the kinds of action of this home.",
+    "note": "The reply is built by the router (clarify.py): the likeliest action as a question, else what was heard and the short question (no list of options).",
     "patterns": [
      "..."
     ],
@@ -3357,5 +3357,5 @@
   "locale": "ru",
   "version": 1
  },
- "source_sha256": "c29506ead3039006439b83800e8277c5b256d0418a4e1795c44ef7a6bd354d84"
+ "source_sha256": "8b46199a9fa82d3d9dd60fabc22415bce20cf12cc4abf9f4351e76384f9f20d7"
 }

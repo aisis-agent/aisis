@@ -292,7 +292,7 @@ intents:
     labels: [FRAGMENT, ASR_GARBAGE]
     max_tokens: 6
     patterns: ["... (а|и|но|чтобы|что|как|если|потому|или|в|на|с|к|по|из|для|про|у|о) (ты)?"]
-    note: "The reply is built by the router (clarify.py): the likeliest action as a question, else what was heard and the kinds of action of this home."
+    note: "The reply is built by the router (clarify.py): the likeliest action as a question, else what was heard and the short question (no list of options)."
     priority: -20
     guards: [not_question]
     examples: ["а чтобы ты", "я хотел бы чтобы"]
@@ -303,7 +303,7 @@ intents:
     max_tokens: 3
     guards: [not_question, "not_has:chat_markers", "not_has:lookup_nouns"]
     patterns: ["..."]
-    note: "The reply is built by the router (clarify.py): the likeliest action as a question, else what was heard and the kinds of action of this home."
+    note: "The reply is built by the router (clarify.py): the likeliest action as a question, else what was heard and the short question (no list of options)."
     examples: ["голи со спортом", "я лисен"]
     negatives: ["продолжай про фотосессию", "нет не то", "а попроще", "успокойся ты царапаешься"]
 
