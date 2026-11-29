@@ -24,7 +24,7 @@ import ha_fakes
 import tvpause
 from tvpause import Player, TvPause
 
-STATION = "m00zrw3008rajg"
+STATION = "test0station01"
 SPEAKER = f"media_player.aisis_speaker_{STATION}"
 OTHER_STATION = "m10dst310hxnpk"
 OTHER_SPEAKER = f"media_player.aisis_speaker_{OTHER_STATION}"
@@ -595,7 +595,7 @@ class StationDialogTests(TvCase):
     D1 = "11111111-1111-1111-1111-111111111111"
     D2 = "22222222-2222-2222-2222-222222222222"
     D3 = "33333333-3333-3333-3333-333333333333"
-    THIRD_STATION = "m0011hm00z86hg"
+    THIRD_STATION = "m0011htest0station2"
 
     def setUp(self):
         super().setUp()

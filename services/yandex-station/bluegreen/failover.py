@@ -158,7 +158,7 @@ COMPONENTS = (
               container="aisis-yandex-network-tls-voice-1", tcp_port=443, every=3),
     Component("dns-relay", "container", "aisis-yandex-network-dns-relay-1", container="aisis-yandex-network-dns-relay-1", every=3),
     # Speaker's quasar.yandex.net/.ru + scbh requests land here via tls-voice (kit.txt); sync info answers 200.
-    Component("kit", "http", "http://192.168.0.56:18080/get_sync_info?device_id=aisis-failover-probe&platform=yandexmini_2",
+    Component("kit", "http", f"http://{os.environ.get('AISIS_HOST_ADDR', '127.0.0.1')}:18080/get_sync_info?device_id=aisis-failover-probe&platform=yandexmini_2",
               unit="aisis-station-kit.service", every=10),
     Component("lan-proxy", "unit", "aisis-station-lan-proxy.service", unit="aisis-station-lan-proxy.service", every=3),
     Component("embed", "unit", "aisis-station-embed.service", unit="aisis-station-embed.service", every=3),

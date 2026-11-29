@@ -43,11 +43,11 @@ AREA_ENTITIES = {
 }
 # One player per station, named after its device id, in the HA area of the room the speaker stands in (the quasar layer's
 # speaker-room fixture): the AISIS player of the Studio speaker wins over the Yandex integration's one in another area.
-LIVING, STUDIO, BEDROOM, SECOND_FLOOR, CORNER = "M0011HM00Z86HG", "M00ZRW3008RAJG", "M10DST310HXNPK", "M0FLOOR2", "M0CORNER0"
+LIVING, STUDIO, BEDROOM, SECOND_FLOOR, CORNER = "M0011HTEST0STATION2", "TEST0STATION01", "M10DST310HXNPK", "M0FLOOR2", "M0CORNER0"
 PLAYER_AREAS = {
-    "media_player.yandex_station_m0011hm00z86hg": "Гостиная",
-    "media_player.aisis_speaker_m00zrw3008rajg": "Студия",
-    "media_player.yandex_station_m00zrw3008rajg": "Кухня",
+    "media_player.yandex_station_m0011htest0station2": "Гостиная",
+    "media_player.aisis_speaker_test0station01": "Студия",
+    "media_player.yandex_station_test0station01": "Кухня",
     "media_player.yandex_station_m10dst310hxnpk": "Спальня",
     "media_player.yandex_station_m0floor2": "Второй этаж",
     "media_player.yandex_station_m0corner0": "Угол",

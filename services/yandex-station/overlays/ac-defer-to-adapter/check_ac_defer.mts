@@ -21,9 +21,9 @@ interface Ent { entity_id: string, state: string, attributes: Attrs }
 const areaOf: Record<string, string> = {
   'light.gostinaia_globus_socket_1': 'Гостиная', 'light.studiia': 'Студия',
   'climate.kondei_1': 'Гостиная', 'climate.kondei_2': 'Второй этаж',
-  'media_player.aisis_speaker_m00zrw3008rajg': 'Студия'
+  'media_player.aisis_speaker_test0station01': 'Студия'
 }
-const STUDIO = 'M00ZRW3008RAJG'
+const STUDIO = 'TEST0STATION01'
 const entities = new Map<string, Ent>()
 for (const id of Object.keys(areaOf)) {
   const attrs: Attrs = { friendly_name: id }

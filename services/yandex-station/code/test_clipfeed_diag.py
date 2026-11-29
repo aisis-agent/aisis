@@ -20,12 +20,12 @@ DIALOG = "ab58437a-07c6-433a-a202-9ccc90402c6f"
 def clip_row(**extra):
     row = {"id": "20261117T160337-f7efcc", "ts": time.time() - 120, "dur": 2.42, "transcript": "Напомню, выключить грелку через десять минут.",
            "status": "sent", "reason": None, "trigger": "vad", "peak": 3000, "rms": 400, "voiced_ms": 1900, "silence_ms": 800, "asr_ms": 554,
-           "engine": "faster-whisper large-v3-turbo (wyoming)", "dialog_id": DIALOG, "station": "M00ZRW3008RAJG"}
+           "engine": "faster-whisper large-v3-turbo (wyoming)", "dialog_id": DIALOG, "station": "TEST0STATION01"}
     row.update(extra)
     return row
 
 
-TRACE = {"v": 1, "via": "turn", "station": "M00ZRW3008RAJG", "text": "Напомню, выключить грелку через десять минут.", "layer": "grammar",
+TRACE = {"v": 1, "via": "turn", "station": "TEST0STATION01", "text": "Напомню, выключить грелку через десять минут.", "layer": "grammar",
          "intent": "reminder.help", "tier": "canned", "priority": 3, "conf": 1.0, "fuzzy": False, "slots": {"note": "выключить грелку"},
          "reply": "Скажи, когда напомнить.", "listen": True, "asked": "clarify",
          "stages_ms": {"grammar": 1, "route": 3, "total": 5}}
@@ -141,7 +141,7 @@ class FeedPosts(unittest.TestCase):
         self.now = time.time()
         conn = dialogstore.init_db(self.db)
         conn.execute("INSERT INTO dialogs(id,station,kind,src,ts_start,ts_end,status,heard,answered,actions) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                     (DIALOG, "M00ZRW3008RAJG", "voice", "docker:x", self.now - 130, self.now - 100, "serverFinished", "[]", "[]",
+                     (DIALOG, "TEST0STATION01", "voice", "docker:x", self.now - 130, self.now - 100, "serverFinished", "[]", "[]",
                       '[{"ts":"%s","at":%s,"kind":"запрос","text":"Напомню, выключить грелку через десять минут.","res":"Скажи, когда напомнить. (listen=false)"}]'
                       % (time.strftime("%H:%M:%S", time.localtime(self.now - 119)), self.now - 119)))
         conn.commit()

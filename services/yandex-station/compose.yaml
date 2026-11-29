@@ -29,10 +29,11 @@ services:
       API_PORT: "31116"
       GLAGOL_JWT_KEY: ${GLAGOL_JWT_KEY:?set persistent private key}
       STT_GIGAAM_URL: ${STT_GIGAAM_URL:?set local streaming STT endpoint}
-      TTS_OPENAI_API_KEY: ${TTS_OPENAI_API_KEY:-local-loopback}
+      TTS_OPENAI_API_KEY: ${AISIS_ADAPTER_TOKEN:-${TTS_OPENAI_API_KEY:-local-loopback}}
       POSTGRES_URL: "postgres://quasar:${POSTGRES_PASSWORD}@127.0.0.1:31119/quasar"
-      PROCESSOR_BASIC_URL: "http://127.0.0.1:31117/processor"
+      PROCESSOR_BASIC_URL: "http://127.0.0.1:31117/processor?token=${AISIS_ADAPTER_TOKEN:-}"
       TTS_OPENAI_BASE_URL: "http://127.0.0.1:31117/v1"
+      AISIS_ADAPTER_TOKEN: ${AISIS_ADAPTER_TOKEN:-}
       TTS_OPENAI_MODEL: bracho
       TTS_OPENAI_VOICE: Брачо
       TTS_OPENAI_SPEED: "1"

@@ -67,7 +67,7 @@ async def probe(args):
             raise RuntimeError("required_services_unhealthy")
         if args.speech:
             text = "Расскажи, почему осенью листья меняют цвет."
-            async with session.post("http://127.0.0.1:31117/v1/audio/speech", json={"input": text, "voice": "Брачо", "response_format": "opus"}) as response:
+            async with session.post("http://127.0.0.1:31117/v1/audio/speech", headers={"Authorization": "Bearer " + os.environ["AISIS_ADAPTER_TOKEN"]} if os.environ.get("AISIS_ADAPTER_TOKEN") else {}, json={"input": text, "voice": "Брачо", "response_format": "opus"}) as response:
                 if response.status != 200:
                     raise RuntimeError("tts_probe_http_" + str(response.status))
                 ogg = await response.read()

@@ -1,4 +1,5 @@
 """The supported adapter upgrade publishes and rolls back its cache dependency."""
+import ast
 import json
 import fcntl
 import os
@@ -297,6 +298,32 @@ class UnitCompanionTests(unittest.TestCase):
         self.assertEqual((self.app / "hypothesis_store.py").read_text(), "STORE = 'new'\n")
         (restart,) = self.restarts()
         self.assertEqual((restart["entry"], restart["modules"]["hypothesis_store.py"]), (adapter, "STORE = 'new'\n"))
+
+    def test_adapter_ships_a_module_it_reaches_only_through_a_companion(self):
+        adapter = "import announcement_cache\nimport intent_route\nVERSION = 'new'\n"
+        result = self.deploy_unit("adapter", "adapter.py", adapter,
+            **{"intent_route.py": "import timers\n", "timers.py": "TIMERS = 'new'\n"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.app / "timers.py").read_text(), "TIMERS = 'new'\n")
+
+    def test_candidate_lists_cover_every_module_the_real_entry_files_import(self):
+        code = Path(__file__).resolve().parent
+        local = {path.stem for path in code.glob("*.py") if not path.name.startswith("test_")}
+        for unit, entry in (("adapter", "adapter"), ("stt", "stt_wyoming")):
+            listed = subprocess.run(["bash", "-c", f'source <(sed -n "/^unit_companion_candidates()/,/^}}/p" {DEPLOY}); unit_companion_candidates {unit}'],
+                capture_output=True, text=True, check=True).stdout.split()
+            seen, todo = set(), [entry]
+            while todo:
+                module = todo.pop()
+                if module in seen:
+                    continue
+                seen.add(module)
+                tree = ast.parse((code / f"{module}.py").read_text())
+                for node in ast.walk(tree):
+                    names = [a.name for a in node.names] if isinstance(node, ast.Import) else \
+                        [node.module] if isinstance(node, ast.ImportFrom) and node.module and not node.level else []
+                    todo += [n.split(".")[0] for n in names if n.split(".")[0] in local]
+            self.assertEqual(sorted(seen - {entry}), sorted(m[:-3] for m in listed), unit)
 
     def test_adapter_without_its_hypothesis_store_beside_it_is_refused_untouched(self):
         result = self.deploy_unit("adapter", "adapter.py", "import hypothesis_store\n")

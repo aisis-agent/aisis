@@ -131,7 +131,7 @@ class AdapterLayerTests(unittest.TestCase):
                           "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data), "mode": 0o644,
                           "git_blob": hashlib.sha1(git_object, usedforsecurity=False).hexdigest()})
         self.manifest = {"adapter_layer": {"schema": "aisis-adapter-layer-source/v1",
-                         "source_repo": "https://github.com/alex-mextner/aisis",
+                         "source_repo": "https://github.com/aisis-agent/aisis",
                          **gate.ADAPTER_REVISION, "files": files},
                          "inventory": {"source_files": [], "packages": [], "links": []}, "fixtures": []}
 

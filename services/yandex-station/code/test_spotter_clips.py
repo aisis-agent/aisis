@@ -55,9 +55,9 @@ class ArchiveSpotterClip(unittest.TestCase):
             conn.close()
 
     def test_an_upload_becomes_a_clip_the_feed_can_post(self):
-        saved = spotter_clips.archive(self.db, ogg_opus(1.2, amplitude=2.0), "включи свет", station="M00ZRW3008RAJG")
+        saved = spotter_clips.archive(self.db, ogg_opus(1.2, amplitude=2.0), "включи свет", station="TEST0STATION01")
         clip = self.row(saved["clip"])
-        self.assertEqual(clip["station"], "M00ZRW3008RAJG")
+        self.assertEqual(clip["station"], "TEST0STATION01")
         self.assertEqual((clip["transcript"], clip["status"], clip["trigger"]), ("включи свет", "sent", "spotter"))
         self.assertEqual(clip["engine"], voiceclips.SPOTTER_ENGINE)
         self.assertAlmostEqual(clip["dur"], 1.2, delta=0.1)
@@ -117,7 +117,7 @@ class ArchiveSpotterClip(unittest.TestCase):
         self.assertLessEqual(len(pcm), cap)
         self.assertLess(produced[0], cap + 4096, "ffmpeg itself stops writing, the bytes are never buffered first")
 
-    def insert_dialog(self, dialog_id, kind, start, end, station="M00ZRW3008RAJG", text=None):
+    def insert_dialog(self, dialog_id, kind, start, end, station="TEST0STATION01", text=None):
         conn = voiceclips.connect(self.db)
         conn.execute("CREATE TABLE IF NOT EXISTS dialogs(id TEXT PRIMARY KEY, station TEXT, kind TEXT NOT NULL, src TEXT, "
                      "ts_start REAL NOT NULL, ts_end REAL, status TEXT NOT NULL DEFAULT '', actions TEXT NOT NULL DEFAULT '[]')")
@@ -157,9 +157,9 @@ class ArchiveSpotterClip(unittest.TestCase):
 
     def test_a_clip_links_to_a_dialog_of_its_own_station_only(self):
         base = time.time() - 600
-        self.insert_dialog("studio", "text", base, base + 1, station="M00ZRW3008RAJG", text="включи свет")
+        self.insert_dialog("studio", "text", base, base + 1, station="TEST0STATION01", text="включи свет")
         self.insert_dialog("bedroom", "text", base + 0.2, base + 1.2, station="M10DST310HXNPK", text="включи свет")   # started later: would win by recency
-        studio = spotter_clips.archive(self.db, ogg_opus(1.0), "включи свет", station="M00ZRW3008RAJG", sent_ms=str(int((base + 0.5) * 1000)), now=base + 2)
+        studio = spotter_clips.archive(self.db, ogg_opus(1.0), "включи свет", station="TEST0STATION01", sent_ms=str(int((base + 0.5) * 1000)), now=base + 2)
         unknown = spotter_clips.archive(self.db, ogg_opus(1.0), "включи свет", sent_ms=str(int((base + 0.5) * 1000)), now=base + 2)
         voiceclips.link_dialogs(self.db)
         self.assertEqual(self.row(studio["clip"])["dialog_id"], "studio")
@@ -173,10 +173,10 @@ class ArchiveSpotterClip(unittest.TestCase):
         conn.execute("INSERT INTO voice_clips(id, ts, path, status, transcript) VALUES('old', 1, 'x.opus', 'sent', 'старый клип')")
         conn.commit()
         conn.close()
-        saved = spotter_clips.archive(self.db, ogg_opus(1.0), "включи свет", station="M00ZRW3008RAJG")
+        saved = spotter_clips.archive(self.db, ogg_opus(1.0), "включи свет", station="TEST0STATION01")
         self.assertEqual(self.row("old")["transcript"], "старый клип")
         self.assertEqual(self.row("old")["station"], None)
-        self.assertEqual(self.row(saved["clip"])["station"], "M00ZRW3008RAJG")
+        self.assertEqual(self.row(saved["clip"])["station"], "TEST0STATION01")
 
     def test_a_spotter_clip_with_no_dialog_says_the_command_came_as_a_recording_only(self):
         saved = spotter_clips.archive(self.db, ogg_opus(1.0), "громче")
@@ -246,7 +246,7 @@ class GatewayRoute(unittest.TestCase):
         return asyncio.run(run())
 
     def headers(self, transcript="включи свет"):
-        return {"content-type": "audio/ogg", "x-aisis-transcript": quote(transcript), "x-aisis-station": "M00ZRW3008RAJG",
+        return {"content-type": "audio/ogg", "x-aisis-transcript": quote(transcript), "x-aisis-station": "TEST0STATION01",
                 "x-aisis-source": "ru-RU-quasar-commands-x", "x-aisis-frames": "3", "x-aisis-ts": str(int(time.time() * 1000))}
 
     def test_quasar_post_lands_as_a_clip(self):

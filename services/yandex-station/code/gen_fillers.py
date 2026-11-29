@@ -45,6 +45,8 @@ def synth(text: str, voice: str) -> bytes:
     req = urllib.request.Request(TTS_URL, data=body, method='POST')
     req.add_header('Content-Type', 'application/json')
     req.add_header('X-AISIS-Voice', voice)
+    if os.environ.get('AISIS_ADAPTER_TOKEN'):
+        req.add_header('Authorization', 'Bearer ' + os.environ['AISIS_ADAPTER_TOKEN'])
     with urllib.request.urlopen(req, timeout=60) as resp:
         return resp.read()
 

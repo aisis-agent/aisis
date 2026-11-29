@@ -12,7 +12,7 @@ import os
 import subprocess
 import time
 
-ADB_TARGET = os.environ.get("AISIS_ADB", "192.168.0.148:5555")
+ADB_TARGET = os.environ.get("AISIS_ADB") or (os.environ["AISIS_SPEAKER_ADDR"] + ":5555" if os.environ.get("AISIS_SPEAKER_ADDR") else "")
 GEOSYNC_STATE = "/data/quasar/data/geosync.state"
 MAX_EPOCH_SKEW_S = 120
 
