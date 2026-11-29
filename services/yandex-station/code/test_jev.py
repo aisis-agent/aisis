@@ -276,7 +276,7 @@ class RouteQuestionTests(unittest.IsolatedAsyncioTestCase):
 
     def test_it_is_the_benchmarks_wording_with_its_four_routes(self):
         self.assertEqual(list(jev.ROUTE.options), ["deterministic", "fast", "reprompt", "escalate"])
-        self.assertEqual(jev.ROUTE.instructions, "Выбери маршрут голосовой фразы, распознанной колонкой.")
+        self.assertEqual(jev.ROUTE.instructions, "Выбери маршрут распознанной голосовой фразы.")
         self.assertTrue(jev.ROUTE.options["escalate"].startswith("всё остальное: факты о мире"))
         self.assertEqual(jev.QUESTIONS, [jev.UTTERANCE, jev.TIER, jev.EFFORT, jev.ROUTE])
 

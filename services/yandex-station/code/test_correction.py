@@ -3,6 +3,7 @@ an unrelated command, an emergency, an unmatched reply that goes on to the brain
 
 The shared core (`stt_cli.hypotheses`) is replaced by a small in-file fake of its published contract so these tests need no install; the
 `RealCoreTests` at the end run the same scenarios through the real core when it is importable."""
+import asyncio
 import json
 import re
 import unittest
@@ -456,6 +457,31 @@ class RiskTests(Setup):
         self.assertEqual((await self.hook("включи свет")).kind, "none")
         self.assertEqual(self.core.calls[0][1], Policy())       # a light keeps the policy's own thresholds
 
+    async def test_a_cancelled_risky_phrase_delivered_late_is_held_once_and_a_second_utterance_runs_normally(self):
+        self.kettle()
+        await self.hook("включи чайник")
+        self.assertEqual((await self.hook("отмена")).kind, "dialog_end")
+        self.clock.t += correction.DUPLICATE_S + 6                 # the copy of the first sentence arrives long after the same-delivery window
+        late = await self.hook("включи чайник")
+        self.assertEqual((late.kind, late.intent, late.listen), ("reply", "repair.held", True))
+        self.assertEqual(self.ha.calls, [])
+        again = await self.hook("включи чайник")                   # the owner says it a second time on purpose
+        self.assertEqual((again.kind, again.intent), ("none", None))   # the normal route reads it as before: no new question, nothing held
+
+    async def test_a_cancelled_light_phrase_is_not_held(self):
+        self.store.put("st1", "включи свет", ("выключи свет", 0.66), ("включи свет", 0.34))
+        await self.hook("включи свет")
+        await self.hook("отмена")
+        self.clock.t += correction.DUPLICATE_S + 6
+        self.assertEqual((await self.hook("включи свет")).kind, "none")
+
+    async def test_the_hold_ends_with_the_cooldown(self):
+        self.kettle()
+        await self.hook("включи чайник")
+        await self.hook("отмена")
+        self.clock.t += correction.COOLDOWN_S + 1
+        self.assertNotEqual((await self.hook("включи чайник")).intent, "repair.held")      # the mute and the hold ended together: a new dialog may ask
+
     async def test_a_choice_never_hands_a_risky_action_to_the_overlay(self):
         self.kettle()
         await self.hook("включи чайник")
@@ -662,6 +688,17 @@ class ConfirmFlowTests(Setup):
         self.assertEqual((route.text, self.state()), ("Ладно, не буду.", None))
         self.assertEqual(self.ha.calls, [])
 
+    async def test_a_reply_that_repeats_the_questions_words_is_not_vetoed_by_the_opening_evidence(self):
+        await self.open_confirm()          # the stored second opinion of «включи свет» (hears «выключи свет») opened the question
+        route = await self.hook("включи свет")      # the keep, in the question's own words: the store hands back the opening entry
+        self.assertEqual((route.kind, route.text), ("rerun", "включи свет"))
+
+    async def test_a_fresh_second_opinion_on_the_same_words_still_vetoes_the_reply(self):
+        await self.open_confirm()
+        self.store.put("st1", "включи свет", ("выключи свет", 0.8), ("включи свет", 0.2), ms=71)       # a new entry for the reply's own audio
+        route = await self.hook("включи свет")
+        self.assertEqual((route.kind, route.text), ("reply", "Скажите «да» или «нет»."))
+
     async def test_a_contradicting_reading_below_the_floor_does_not_block_the_reply(self):
         await self.open_confirm()
         self.store.put("st1", "да", ("да", 0.9), ("нет", 0.1))
@@ -845,6 +882,35 @@ class ClarificationTests(Setup):
         self.light()
         route = await self.turn("включи свет")
         self.assertEqual(route.intent, "repair.ask")
+        self.assertNotIn("st1", self.router.pending)
+
+    async def test_a_clarification_created_while_the_repair_turn_runs_survives_it(self):
+        self.store.put("st1", "сделай холоднее", ("сделай холоднее", 0.2), ("сделай теплее", 0.8))
+        await self.turn("сделай холоднее")      # the question about a climate step: its «да» runs through the adapter (ha.climate_delta)
+        release, started = asyncio.Event(), asyncio.Event()
+        calls = self.ha.calls
+
+        async def slow(executor, args, station=None):
+            calls.append((executor, args))
+            started.set()
+            await release.wait()
+            return "Готово."
+        self.ha.run = slow
+        answer = asyncio.ensure_future(self.turn("да"))      # the accepted alternative runs through the adapter and suspends there
+        await started.wait()
+        newer = ("поставь таймер", self.clock())
+        self.router.pending["st1"] = newer                    # the speaker's next clarification, created meanwhile
+        release.set()
+        route = await answer
+        self.assertEqual(route.kind, "reply")
+        self.assertIs(self.router.pending.get("st1"), newer)
+
+    async def test_a_turn_hook_turn_sequence_on_one_speaker_clears_the_superseded_clarification(self):
+        await self.turn("поставь таймер")
+        self.light()
+        self.assertEqual((await self.hook("включи свет")).intent, "repair.ask")      # the hook's label is shared, it cannot clear this speaker's entry
+        self.assertIn("st1", self.router.pending)
+        await self.turn("да")                                                          # the speaker's own turn answers the repair and supersedes it
         self.assertNotIn("st1", self.router.pending)
 
 

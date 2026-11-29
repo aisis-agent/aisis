@@ -231,8 +231,8 @@ EFFORT = Choice("effort", "How much reasoning does the answer need?", {
 
 # The design's four routes (docs/research/fast-llm-routing.md §6), in the wording and options FastModelBench measured with Jev
 # (docs/research/fast-llm-bench-2026-11.md §5: 92 % route accuracy, 0 of 71 escalate utterances sent to fast, on `/v1/evaluate`).
-# The Russian text is the benchmark's, word for word: the wording is part of the measurement. Advisory only: no code acts on it.
-ROUTE = Choice("route", "Выбери маршрут голосовой фразы, распознанной колонкой.", {
+# The Russian text is the benchmark's, word for word: the wording is part of the measurement (the 92 % was measured with the older «…распознанной колонкой»: re-run `scripts/bench_fast_llm.py` on the neutral text, ticket 273). Advisory only: no code acts on it.
+ROUTE = Choice("route", "Выбери маршрут распознанной голосовой фразы.", {
     "deterministic": "ответ даёт локальный инструмент: погода, точное время, перевод единиц измерения",
     "fast": "только болтовня без фактов: приветствие, благодарность, настроение, шутка, вопрос о тебе самом, «да/нет/ладно»",
     "reprompt": "шум распознавания, обрывок фразы, одно слово без команды: нужно переспросить",

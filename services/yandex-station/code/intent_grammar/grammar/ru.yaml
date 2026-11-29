@@ -29,7 +29,7 @@ lexicon:
   lookup_nouns: [курс*, столиц*, население, цен*, стоимост*, рецепт*, значени*, определени*, формул*, биографи*, возраст*, расстояни*, высот*,
                  новост*, скор*, счет, результат*, расписани*]
   rooms:
-    living: [гостин*, зал]
+    living: [гостин*, зал, зале]
     kitchen: [кухн*]
     bedroom: [спальн*]
     studio: [студи*]
@@ -770,6 +770,7 @@ intents:
       - "{set_verb}? {ac_words} (в|на)? {room}? (на|в)? {mode}? {temp} (градус*)?"
       - "{set_verb}? {ac_words} (в|на)? {room}? (на|в)? {mode}"
       - "{on_verb} {ac_words} (в|на)? {room}? (на|в)? {mode}? ({temp} (градус*)?)?"
+      - "{ac_words} (в|на)? {room}? {on_verb}"        # the answer «Включить.» joined to a bare «кондиционер на втором этаже» (router, AISIS_STATUS_BARE=ask)
       - "{set_verb}? {mode} {temp} (градус*)?"
       - "{set_verb}? (температуру|температура) (в|на)? {room}? (на|до)? {temp} (градус*)?"
     action: {executor: ha.climate, args: {room: "$room", mode: "$mode", temperature: "$temp"}}
@@ -783,7 +784,21 @@ intents:
       - {say: "включить кондиционер на втором этаже", slots: {room: upstairs}}
       - {say: "кондиционер на обогрев", slots: {mode: heat}}
       - {say: "поставь кондиционер на 23", slots: {temp: 23}}
+      - {say: "включи кондиционер в зале на обогрев", slots: {room: living, mode: heat}}
+      - {say: "поставь кондиционер на двадцать два с половиной", slots: {temp: 22.5}}
     negatives: ["какая температура на улице", "Поставить температуру 30?", "Поставить кондиционер на 25?"]
+  - id: climate.off
+    tier: execute
+    labels: [CLIMATE_CMD, climate]
+    guards: [not_question]
+    slots:
+      room: {type: rooms}
+    patterns: ["{off_verb} {ac_words} (в|на)? {room}?", "{ac_words} (в|на)? {room}? {off_verb}"]
+    action: {executor: ha.climate_off, args: {room: "$room"}}
+    reply: {kind: earcon}
+    examples: ["выключи кондиционер", {say: "выключи кондиционер наверху", slots: {room: upstairs}}, {say: "выключи кондиционер на втором этаже", slots: {room: upstairs}},
+               {say: "выключи кондиционер в гостиной", slots: {room: living}}, {say: "выключи кондей в зале", slots: {room: living}}]
+    negatives: ["Выключить кондиционер?", "не выключай кондиционер", "включи кондиционер"]
   - id: climate.warmer
     tier: execute
     labels: [CLIMATE_CMD, climate]

@@ -651,6 +651,23 @@ class ShippedBehaviourTests(unittest.TestCase):
                              ("сделай теплее", "climate.warmer"), ("яркость пятьдесят", "light.brightness")):
             self.assertEqual(self.g.decide(text).intent, intent, text)
 
+    def test_turning_the_air_conditioner_off_is_a_grammar_rule_with_the_floor_from_the_phrase(self):
+        for text, room in (("Выключи кондиционер наверху", "upstairs"), ("выключи кондиционер на втором этаже", "upstairs"),
+                           ("выключи кондиционер в гостиной", "living"), ("выключи кондей в зале", "living"), ("выключи кондиционер", None)):
+            with self.subTest(text=text):
+                decision = self.g.decide(text)
+                self.assertEqual((decision.intent, decision.tier), ("climate.off", "execute"))
+                self.assertEqual(decision.action, {"executor": "ha.climate_off", "args": {"room": room}})
+        for text in ("Выключить кондиционер?", "не выключай кондиционер"):
+            with self.subTest(text=text):
+                self.assertNotEqual(getattr(self.g.decide(text), "intent", None), "climate.off")
+
+    def test_the_living_room_is_known_in_the_prepositional_case_for_the_air_conditioner(self):
+        decision = self.g.decide("включи кондиционер в зале на обогрев")
+        self.assertEqual((decision.intent, decision.action["args"]), ("climate.set", {"room": "living", "mode": "heat", "temperature": None}))
+        for text in ("поставь кондиционер на двадцать два с половиной", "поставь кондиционер на 22,5"):
+            self.assertEqual(self.g.decide(text).action["args"]["temperature"], 22.5, text)
+
     def test_chains_joined_by_any_connector_are_split_by_their_real_boundaries(self):
         clauses = ["включи свет", "выключи свет", "включи свет", "выключи свет", "включи свет"]
         for joiner in (" и ", " потом ", " а потом "):                 # «а потом» registers two overlapping cuts per boundary

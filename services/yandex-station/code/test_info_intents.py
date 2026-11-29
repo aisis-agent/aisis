@@ -17,7 +17,7 @@ NOW = datetime(2026, 11, 22, 12, 30, tzinfo=timezone.utc)
 OTHERS = {
     "включи кондиционер": "climate.set", "включи кондиционер на втором этаже": "climate.set", "включи кондиционер на обогрев": "climate.set",
     "кондиционер 23": "climate.set", "поставь кондиционер на 24": "climate.set", "кондиционер на втором этаже на обогрев": "climate.set",
-    "сделай теплее": "climate.warmer", "не включай кондиционер": "negation.noop", "выключи кондиционер": "refuse.unknown_device",
+    "сделай теплее": "climate.warmer", "не включай кондиционер": "negation.noop", "выключи кондиционер": "climate.off",
     "какая температура на улице": "skill.weather", "какой свет сейчас включен": "state.report", "что включено": "state.report",
     "скажи время": "time.now", "какая погода": "skill.weather", "помогите": "refuse.emergency", "на помощь": "refuse.emergency",
     "как дела": "smalltalk.how_are_you", "что нового": "smalltalk.how_are_you", "включи свет": "light.on", "ещё раз": "dialog.repeat",
@@ -178,6 +178,62 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         route = await r.route("st", "какой кондиционер включён", phase="pre", via_quasar=True)
         self.assertNotIn("втором этаже: обогрев", route.text)
         self.assertEqual(route.text, "Сейчас все кондиционеры выключены.")
+
+
+class BareAirConditionerAsk(unittest.IsolatedAsyncioTestCase):
+    """AISIS_STATUS_BARE=ask: a bare «кондиционер на втором этаже» is asked about and the next turn completes it on that floor, once, verified."""
+
+    def setUp(self):
+        self.fake = FakeHa()
+        self.clock = [0.0]
+        self.router = intent_route.IntentRouter(intent_route.load_grammar(), ha=HaActions(self.fake.get, self.fake.post),
+                                                status_bare="ask", monotonic=lambda: self.clock[0])
+
+    async def turn(self, text):
+        return await self.router.route("st", text, phase="pre", via_quasar=True)
+
+    def units(self):
+        return [body["entity_id"] for path, body in self.fake.services if path.endswith("set_hvac_mode")]
+
+    async def test_the_bare_phrase_asks_one_short_question_and_calls_nothing(self):
+        route = await self.turn("кондиционер на втором этаже")
+        self.assertEqual((route.kind, route.intent, route.text, route.listen), ("reply", "climate.ask", "Включить или выключить кондиционер наверху?", True))
+        self.assertEqual(self.fake.services, [])
+
+    async def test_include_completes_it_on_the_remembered_floor_only(self):
+        await self.turn("кондиционер на втором этаже")
+        route = await self.turn("Включить.")
+        self.assertEqual(route.kind, "reply")
+        self.assertEqual(self.units(), ["climate.kondei_2"])      # never the first-floor unit that runs
+
+    async def test_switch_off_completes_it_on_the_remembered_floor(self):
+        await self.turn("кондиционер в гостиной")
+        await self.turn("Выключить.")
+        self.assertEqual(self.fake.services, [("/api/services/climate/set_hvac_mode", {"entity_id": "climate.kondei_1", "hvac_mode": "off"})])
+
+    async def test_a_mode_answer_completes_it(self):
+        await self.turn("кондиционер на втором этаже")
+        await self.turn("на обогрев")
+        self.assertEqual([(b["entity_id"], b["hvac_mode"]) for _, b in self.fake.services[:1]], [("climate.kondei_2", "heat")])
+
+    async def test_the_question_expires(self):
+        await self.turn("кондиционер на втором этаже")
+        self.clock[0] = intent_route.CLARIFY_WINDOW_S + 1
+        await self.turn("Включить.")
+        self.assertEqual(self.fake.services, [])
+
+    async def test_an_unrelated_turn_drops_it_and_a_later_include_runs_nothing(self):
+        await self.turn("кондиционер на втором этаже")
+        await self.turn("который час")
+        await self.turn("Включить.")
+        self.assertEqual(self.fake.services, [])
+
+    async def test_the_question_is_answered_once(self):
+        await self.turn("кондиционер на втором этаже")
+        await self.turn("Включить.")
+        before = len(self.fake.services)
+        await self.turn("Выключить.")
+        self.assertEqual(len(self.fake.services), before)
 
 
 if __name__ == "__main__":

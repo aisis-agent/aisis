@@ -2115,6 +2115,19 @@
       "slots": {
        "temp": 23
       }
+     },
+     {
+      "say": "включи кондиционер в зале на обогрев",
+      "slots": {
+       "mode": "heat",
+       "room": "living"
+      }
+     },
+     {
+      "say": "поставь кондиционер на двадцать два с половиной",
+      "slots": {
+       "temp": 22.5
+      }
      }
     ],
     "guards": [
@@ -2135,6 +2148,7 @@
      "{set_verb}? {ac_words} (в|на)? {room}? (на|в)? {mode}? {temp} (градус*)?",
      "{set_verb}? {ac_words} (в|на)? {room}? (на|в)? {mode}",
      "{on_verb} {ac_words} (в|на)? {room}? (на|в)? {mode}? ({temp} (градус*)?)?",
+     "{ac_words} (в|на)? {room}? {on_verb}",
      "{set_verb}? {mode} {temp} (градус*)?",
      "{set_verb}? (температуру|температура) (в|на)? {room}? (на|до)? {temp} (градус*)?"
     ],
@@ -2154,6 +2168,67 @@
        30
       ],
       "type": "number"
+     }
+    },
+    "tier": "execute"
+   },
+   {
+    "action": {
+     "args": {
+      "room": "$room"
+     },
+     "executor": "ha.climate_off"
+    },
+    "examples": [
+     "выключи кондиционер",
+     {
+      "say": "выключи кондиционер наверху",
+      "slots": {
+       "room": "upstairs"
+      }
+     },
+     {
+      "say": "выключи кондиционер на втором этаже",
+      "slots": {
+       "room": "upstairs"
+      }
+     },
+     {
+      "say": "выключи кондиционер в гостиной",
+      "slots": {
+       "room": "living"
+      }
+     },
+     {
+      "say": "выключи кондей в зале",
+      "slots": {
+       "room": "living"
+      }
+     }
+    ],
+    "guards": [
+     "not_question"
+    ],
+    "id": "climate.off",
+    "labels": [
+     "CLIMATE_CMD",
+     "climate"
+    ],
+    "negatives": [
+     "Выключить кондиционер?",
+     "не выключай кондиционер",
+     "включи кондиционер"
+    ],
+    "patterns": [
+     "{off_verb} {ac_words} (в|на)? {room}?",
+     "{ac_words} (в|на)? {room}? {off_verb}"
+    ],
+    "reply": {
+     "kind": "earcon"
+    },
+    "slots": {
+     "room": {
+      "type": "rooms"
      }
     },
     "tier": "execute"
@@ -3245,7 +3320,8 @@
     ],
     "living": [
      "гостин*",
-     "зал"
+     "зал",
+     "зале"
     ],
     "studio": [
      "студи*"
@@ -3357,5 +3433,5 @@
   "locale": "ru",
   "version": 1
  },
- "source_sha256": "8b46199a9fa82d3d9dd60fabc22415bce20cf12cc4abf9f4351e76384f9f20d7"
+ "source_sha256": "7c997e2e288f0cbc352f0064b53a1092ecb2383bafe929e480fc315682b48620"
 }
