@@ -181,12 +181,12 @@ class WordingTests(unittest.TestCase):
         self.assertEqual(clarify.ask_form("который час"), "вы имели в виду «который час»")
         self.assertEqual(clarify.ask_form("выключи свет"), "выключить свет")
 
-    def test_nothing_read_says_what_was_heard_and_what_can_be_asked_for_never_to_repeat(self):
+    def test_nothing_read_says_what_was_heard_and_asks_the_short_question_never_to_repeat_or_list(self):
         clar = clarifier(TV, LAMP, AC)
         asyncio.run(clar.refresh())
-        self.assertEqual(clar.describe("мумба юмба."), "Прозвучало «мумба юмба», но что сделать, не ясно: свет, кондиционер или телевизор?")
-        self.assertEqual(clar.describe(""), "Ничего не расслышал. Что сделать: свет, кондиционер или телевизор?")
-        self.assertEqual(clar.describe("мумба", denied=True), "Тогда что сделать: свет, кондиционер или телевизор?")
+        self.assertEqual(clar.describe("мумба юмба."), "Прозвучало «мумба юмба», но что сделать, не ясно.")
+        self.assertEqual(clar.describe(""), "Ничего не расслышал. Что сделать?")
+        self.assertEqual(clar.describe("мумба", denied=True), "Тогда что сделать?")
         for line in (clar.describe("мумба"), clar.describe(""), clar.describe("x", True)):
             self.assertNotIn("повтор", line.lower())
 
@@ -194,6 +194,35 @@ class WordingTests(unittest.TestCase):
         bare = clarifier(fail=True)
         asyncio.run(bare.refresh())
         self.assertEqual(bare.describe("мумба"), "Прозвучало «мумба», но что сделать, не ясно.")
+
+
+class NameKeyTests(unittest.TestCase):
+    """A name is the same name however it is spelled; a name that is only like another is not (that is a question, not a command)."""
+
+    def same(self, heard, name):
+        return bool(clarify.name_keys(clarify.content_words(heard)) & clarify.name_keys(clarify.content_words(name)))
+
+    def test_spellings_of_one_name_share_a_key(self):
+        for heard in ("ультралампу", "ультра лампу", "ультра-лампа", "Ультра Лампа", "ультралампочка", "ультра лампочку", "ультралампы"):
+            with self.subTest(heard=heard):
+                self.assertTrue(self.same(heard, "Ультра лампа"))
+        for heard in ("студию", "студия", "в студии", "Студии"):
+            with self.subTest(heard=heard):
+                self.assertTrue(self.same(heard, "Студия"))
+
+    def test_a_name_that_is_only_like_another_shares_none(self):
+        for heard in ("ультра ламбу", "ультра лапу", "ультра", "лампу", "ультра лампа два", "ультралампа студия", "пальцы"):
+            with self.subTest(heard=heard):
+                self.assertFalse(self.same(heard, "Ультра лампа"))
+        self.assertFalse(self.same("студент", "Студия"))
+        self.assertFalse(self.same("ультра лампа 2", "Ультра лампа"))
+
+    def test_an_unavailable_light_says_so_in_its_own_gender(self):
+        for name, said in (("Студия", "Студия сейчас недоступна."), ("Глобус", "Глобус сейчас недоступен."), ("Лампы", "Лампы сейчас недоступны."),
+                           ("Ультра лампа", "Ультра лампа сейчас недоступна.")):
+            with self.subTest(name=name):
+                self.assertEqual(clarify.Named(Entity("light.x", name, "unavailable"), None).unavailable, said)
+        self.assertIsNone(clarify.Named(Entity("light.x", "Студия", "off"), None).unavailable)
 
 
 class DialogTests(unittest.IsolatedAsyncioTestCase):
@@ -212,12 +241,12 @@ class DialogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((done.kind, done.text), ("reply", "Готово."))
         self.assertEqual(home.calls, [("media_player", "media_pause", TV.entity_id)])
 
-    async def test_a_no_runs_nothing_and_names_the_kinds_of_action(self):
+    async def test_a_no_runs_nothing_and_asks_what_to_do_without_listing_kinds(self):
         router, home = await self.router(TV, LAMP)
         await router.unheard("st", "Ставьте их на паузу.")
         said = await router.route("st", "нет")
         self.assertEqual(home.calls, [])
-        self.assertIn("свет", said.text)
+        self.assertEqual(said.text, "Тогда что сделать?")
         self.assertNotIn("повтор", said.text.lower())
 
     async def test_two_options_are_picked_by_the_device_name(self):

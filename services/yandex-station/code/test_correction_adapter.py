@@ -17,7 +17,7 @@ from adapter import Adapter
 from test_correction import Clock, FakeCore, Store
 
 HEADERS = {"Authorization": "Bearer test-only-token"}
-NOTHING_READ_YES = "Прозвучало «да», но что сделать, не ясно: музыка?"   # the catch-all's line (clarify.py); the only kind of action this fixture has is the music skill
+NOTHING_READ_YES = "Прозвучало «да», но что сделать, не ясно."   # the catch-all's line (clarify.py): what was heard, no list
 
 
 class AdapterCase(unittest.IsolatedAsyncioTestCase):
@@ -268,7 +268,7 @@ class TurnPathTests(AdapterCase):
         adapter = await self.adapter(AISIS_CORRECTION="on")
         self.store.put("st1", "включи свет", ("выключи свет", 0.7), ("включи свет", 0.3))
         await self.spoken(adapter, "включи свет")
-        self.assertEqual(await self.spoken(adapter, "нет"), ("Тогда что сделать: музыка?", True))
+        self.assertEqual(await self.spoken(adapter, "нет"), ("Тогда что сделать?", True))
         self.assertEqual(await self.spoken(adapter, "отмена"), ("", False))
         adapter.turn.assert_not_awaited()
 

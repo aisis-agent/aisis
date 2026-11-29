@@ -608,6 +608,25 @@ class ShippedBehaviourTests(unittest.TestCase):
         # a name at the end of the note is the note's own word: the new mishearing aliases must not be edge words of the grammar
         self.assertEqual(self.g.decide("напомни через десять минут позвать Алису").slots["what"], "позвать алису")
 
+    def test_an_infinitive_with_a_time_is_an_offer_of_a_reminder_never_a_reminder(self):
+        # 2026-11-28 15:19: «Полить цветы через пять минут.» (the owner's «напомни мне, …» was lost) was answered with the plant's status
+        for text in ("Полить цветы через пять минут.", "через пять минут полить цветы", "выключить грелку через 10 минут",
+                     "выпить таблетку через час"):
+            with self.subTest(text=text):
+                decision = self.g.decide(text, phase="pre")
+                self.assertEqual((decision.intent, decision.tier), ("reminder.offer", "confirm"), text)
+        decision = self.g.decide("Полить цветы через пять минут.", phase="pre")
+        self.assertEqual(decision.slots, {"duration": 300, "what": "полить цветы"})
+        # no infinitive in front, a question, no time, or the words that only end like one: no offer
+        for text in ("включи свет через пять минут", "новости через пять минут", "как полить цветы через пять минут",
+                     "можно ли полить цветы через пять минут", "полить цветы", "пять минут",
+                     "двадцать минут через пять минут", "поставь таймер через пять минут"):
+            with self.subTest(text=text):
+                decision = self.g.decide(text, phase="pre")
+                self.assertNotEqual(decision.intent if decision else None, "reminder.offer", text)
+        # the explicit request is still a reminder, not an offer
+        self.assertEqual(self.g.decide("напомни полить цветы через пять минут", phase="pre").intent, "reminder.in")
+
     def test_a_bare_name_is_never_a_garbled_request(self):
         # tg#30176: «Малис.» (the station's «Алиса» heard by Whisper) fell to the «Не расслышал» catch-all
         for text in ("Малис.", "Алиса.", "Тариса.", "Лисы."):
@@ -1154,6 +1173,17 @@ class EmergencySafetyTests(unittest.TestCase):
         self.assertIn("не могу никому позвонить", reply)
         self.assertIn("сто двенадцать", reply)
         self.assertIn("сто девяносто четыре", reply)
+    def test_a_distress_word_padded_only_by_stop_words_is_not_an_emergency(self):
+        """UB-293 (2026-11-28 18:13): «Алиса, стоп» misheard as «Полиция, стоп!» fired the canned emergency reply. A distress
+        word followed only by stop words is a misheard activation name plus «стоп» — the media stop answers it, and every
+        real emergency beside it still wins."""
+        for text in ("Полиция, стоп!", "полиция стоп", "скорая, хватит", "полиция замолчи"):
+            decision = self.grammar.decide(text)
+            self.assertTrue(decision is None or decision.intent != "refuse.emergency", text)
+        self.assertEqual(self.grammar.decide("Полиция, стоп!").intent, "media.stop")
+        for text in ("Полиция!", "скорую!", "полиция приезжайте", "спасите помогите"):
+            self.assertEqual(self.grammar.decide(text).intent, "refuse.emergency", text)
+
 
     def test_ordinary_speech_is_left_alone(self):
         for text in ("мне плохо видно", "позвони маме", "помоги мне найти песню", "горит ли свет на кухне", "до скорой встречи"):

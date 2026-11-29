@@ -38,7 +38,7 @@ _INTENT_KEYS = {"id", "tier", "labels", "priority", "patterns", "slots", "guards
 _CONTEXT_KEYS = {"id", "values", "sample", "note"}
 CONTEXT_PRIORITY = 900        # a context intent without an explicit priority sits here: above every normal intent, below the emergency one
 EMERGENCY_PRIORITY = 1000     # nothing a context intent can be given reaches it
-_SLOT_KEYS = {"type", "range", "required", "default", "ask", "values", "no_time", "reject"}
+_SLOT_KEYS = {"type", "range", "required", "default", "ask", "values", "no_time", "reject", "infinitive"}
 _TOP_KEYS = {"version", "locale", "lexicon", "contexts", "intents", "backtest", "gate"}
 
 
@@ -56,6 +56,7 @@ class SlotSpec:
     ask: str | None = None
     no_time: bool = False          # a text value holding «через <duration>» is no reading: it is a second time, two readings of «когда»
     reject: tuple[str, ...] = ()   # a text value made only of these words is no reading («нам всем» as the whole note)
+    infinitive: bool = False       # a text value must open with an infinitive («полить цветы»): the shape of a reminder's note without «напомни»
 
 
 @dataclass(frozen=True)
@@ -384,7 +385,8 @@ def _in_scope(intent: Intent, band: tuple[int | None, int | None, str | None],
 
 def _slot_ok(intent: Intent, name: str, value: object) -> bool:
     spec = intent.slots.get(name)
-    if spec is not None and isinstance(value, str) and ((spec.reject and all(word in spec.reject for word in value.split())) or (spec.no_time and _holds_time(value))):
+    if spec is not None and isinstance(value, str) and ((spec.reject and all(word in spec.reject for word in value.split())) or (spec.no_time and _holds_time(value))
+                                                        or (spec.infinitive and not _opens_with_infinitive(value))):
         return False
     if spec is None or spec.range is None:
         return True
@@ -583,6 +585,17 @@ def _holds_time(value: str) -> bool:
     return any(token == "через" and parse_duration(tokens, at + 1) for at, token in enumerate(tokens))
 
 
+# Verb infinitives end in these; «ть» after another vowel or a consonant is mostly a noun («пять», «память»), «ти» a plural («новости»).
+_INFINITIVE_ENDINGS = ("ать", "ять", "еть", "ить", "уть", "ыть", "оть", "йти")
+_NOT_INFINITIVES = frozenset(("кровать", "печать", "двадцать", "тридцать", "одиннадцать", "двенадцать", "тринадцать", "четырнадцать",
+                              "пятнадцать", "шестнадцать", "семнадцать", "восемнадцать", "девятнадцать"))
+
+
+def _opens_with_infinitive(value: str) -> bool:
+    head = value.split(maxsplit=1)[0] if value.strip() else ""
+    return len(head) >= 5 and head.endswith(_INFINITIVE_ENDINGS) and head not in _NOT_INFINITIVES
+
+
 def _words(value: Any) -> tuple[str, ...]:
     return tuple(str(word).lower().replace("ё", "е") for word in value or ())
 
@@ -661,7 +674,8 @@ def _slot_spec(iid: str, name: str, spec: Any, resolver: Resolver) -> SlotSpec:
     if rng is not None and (not isinstance(rng, list) or len(rng) != 2):
         raise GrammarError(f"{iid}: slot {name} range must be [low, high]")
     return SlotSpec(name, spec["type"], tuple(rng) if rng else None, bool(spec.get("required", False)),
-                    spec.get("default"), spec.get("ask"), bool(spec.get("no_time", False)), _words(spec.get("reject")))
+                    spec.get("default"), spec.get("ask"), bool(spec.get("no_time", False)), _words(spec.get("reject")),
+                    bool(spec.get("infinitive", False)))
 
 
 def _slot_specs(iid: str, raw: dict[str, Any], resolver: Resolver) -> dict[str, SlotSpec]:

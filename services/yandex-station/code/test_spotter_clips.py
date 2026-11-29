@@ -148,6 +148,36 @@ class ArchiveSpotterClip(unittest.TestCase):
         self.assertEqual(self.row(first["clip"])["dialog_id"], "first")
         self.assertEqual(self.row(second["clip"])["dialog_id"], "second")
 
+    def test_two_identical_commands_with_delayed_audio_link_one_recording_to_each_dialog(self):
+        """Ticket #122: two «пауза» five seconds apart, each recording arriving late: the first would pick the second dialog by nearness."""
+        base = time.time() - 600
+        self.insert_dialog("first", "text", base, base + 0.6, text="пауза")
+        self.insert_dialog("second", "text", base + 5, base + 5.6, text="пауза")
+        first = spotter_clips.archive(self.db, ogg_opus(1.0), "пауза", sent_ms=str(int((base + 7.5) * 1000)), now=base + 9)    # closer to «second»
+        second = spotter_clips.archive(self.db, ogg_opus(1.0), "пауза", sent_ms=str(int((base + 12) * 1000)), now=base + 14)
+        voiceclips.link_dialogs(self.db)
+        self.assertEqual(self.row(first["clip"])["dialog_id"], "first")
+        self.assertEqual(self.row(second["clip"])["dialog_id"], "second")
+
+    def test_a_dialog_another_recording_holds_is_not_offered_again(self):
+        base = time.time() - 600
+        self.insert_dialog("only", "text", base, base + 0.6, text="пауза")
+        one = spotter_clips.archive(self.db, ogg_opus(1.0), "пауза", sent_ms=str(int((base + 0.3) * 1000)), now=base + 2)
+        voiceclips.link_dialogs(self.db)
+        again = spotter_clips.archive(self.db, ogg_opus(1.0), "пауза", sent_ms=str(int((base + 1) * 1000)), now=base + 3)
+        voiceclips.link_dialogs(self.db)
+        self.assertEqual(self.row(one["clip"])["dialog_id"], "only")
+        self.assertIsNone(self.row(again["clip"])["dialog_id"])
+
+    def test_the_dialog_lookup_uses_the_ts_start_index(self):
+        conn = sqlite3.connect(":memory:")
+        try:
+            conn.executescript(dialogstore.SCHEMA)
+            plan = " ".join(row[-1] for row in conn.execute("EXPLAIN QUERY PLAN " + voiceclips.DIALOGS_AROUND, ("voice", 0, 1, 0)))
+        finally:
+            conn.close()
+        self.assertIn("dialogs_ts", plan)
+
     def test_a_command_the_device_ran_alone_does_not_join_a_neighbours_dialog(self):
         base = time.time() - 600
         self.insert_dialog("light", "text", base, base + 1, text="включи свет")
@@ -164,6 +194,109 @@ class ArchiveSpotterClip(unittest.TestCase):
         voiceclips.link_dialogs(self.db)
         self.assertEqual(self.row(studio["clip"])["dialog_id"], "studio")
         self.assertEqual(self.row(unknown["clip"])["dialog_id"], "bedroom", "a clip with no station still links by time alone")
+
+    def test_identical_commands_linked_in_separate_runs_still_each_get_their_own_dialog(self):
+        """The feed and every dashboard page link whatever is waiting, so the first recording is old enough to link while the second is not:
+        on its own the first would take the nearer, later dialog and the second the earlier one (both wrong)."""
+        base = time.time() - 600
+        self.insert_dialog("first", "text", base, base + 0.6, text="пауза")
+        self.insert_dialog("second", "text", base + 8, base + 8.6, text="пауза")
+        first = spotter_clips.archive(self.db, ogg_opus(1.0), "пауза", sent_ms=str(int((base + 5) * 1000)), now=base + 6)     # closer to «second»
+        second = spotter_clips.archive(self.db, ogg_opus(1.0), "пауза", sent_ms=str(int((base + 13) * 1000)), now=base + 14)
+        with mock.patch.object(voiceclips.time, "time", return_value=base + 40):   # 35 s old, the second one 27 s
+            self.assertEqual(voiceclips.link_dialogs(self.db), 1)
+        self.assertEqual(self.row(first["clip"])["dialog_id"], "first")
+        self.assertIsNone(self.row(second["clip"])["dialog_id"], "a recording the dialog row has not settled for is not linked yet")
+        with mock.patch.object(voiceclips.time, "time", return_value=base + 60):
+            self.assertEqual(voiceclips.link_dialogs(self.db), 1)
+        self.assertEqual(self.row(second["clip"])["dialog_id"], "second")
+
+    def test_a_known_station_does_not_cost_a_clip_its_dialog_when_a_stationless_clip_is_a_moment_earlier(self):
+        base = time.time() - 600
+        self.insert_dialog("studio", "text", base, base + 1, station="M00ZRW3008RAJG", text="включи свет")
+        self.insert_dialog("bedroom", "text", base + 0.2, base + 1.2, station="M10DST310HXNPK", text="включи свет")
+        unknown = spotter_clips.archive(self.db, ogg_opus(1.0), "включи свет", sent_ms=str(int((base + 0.499) * 1000)), now=base + 2)
+        studio = spotter_clips.archive(self.db, ogg_opus(1.0), "включи свет", station="M00ZRW3008RAJG", sent_ms=str(int((base + 0.5) * 1000)), now=base + 2)
+        voiceclips.link_dialogs(self.db)
+        self.assertEqual(self.row(studio["clip"])["dialog_id"], "studio")
+        self.assertEqual(self.row(unknown["clip"])["dialog_id"], "bedroom")
+
+    def heard(self, ts):
+        return voiceclips.save(self.db, b"\x01\x00" * 16000, 16000, {"ts": ts, "status": "sent", "transcript": "алиса, который час"})
+
+    def test_a_dialog_that_never_ended_does_not_take_the_first_clip_of_the_dialog_after_it(self):
+        base = time.time() - 600
+        self.insert_dialog("stale", "voice", base, None)               # no «ended» line: the container restarted
+        self.insert_dialog("next", "voice", base + 100, base + 110)    # its «started» line trails its first clip by a second
+        first = self.heard(base + 99)
+        voiceclips.link_dialogs(self.db)
+        self.assertEqual(self.row(first)["dialog_id"], "next")
+
+    def test_a_dialog_that_never_ended_does_not_take_clips_after_the_dialogs_that_followed_it(self):
+        base = time.time() - 600
+        self.insert_dialog("stale", "voice", base, None)
+        self.insert_dialog("next", "voice", base + 100, base + 110)
+        late = self.heard(base + 200)                                   # past the tail of «next»: nobody's dialog
+        inside = self.heard(base + 105)
+        voiceclips.link_dialogs(self.db)
+        self.assertIsNone(self.row(late)["dialog_id"])
+        self.assertEqual(self.row(inside)["dialog_id"], "next")
+
+    def test_a_dialog_that_never_ended_still_holds_the_clips_of_its_own_time_when_nothing_followed(self):
+        base = time.time() - 600
+        self.insert_dialog("alone", "voice", base, None)
+        inside = self.heard(base + 20)
+        voiceclips.link_dialogs(self.db)
+        self.assertEqual(self.row(inside)["dialog_id"], "alone")
+
+    def test_a_clip_waits_for_the_end_of_a_dialog_still_being_answered_instead_of_joining_the_recycle_after_it(self):
+        """«Червоный» again, with the answer longer than the 30 s a clip needs to be linked: the answering dialog has no «ended» line yet."""
+        base = time.time() - 600
+        self.insert_dialog("answering", "voice", base, None)
+        self.insert_dialog("recycled", "voice", base + 4.8, base + 4.8)   # the empty dialog of the websocket recycle, after the clip's cut
+        clip = self.heard(base + 0.8)
+        with mock.patch.object(voiceclips.time, "time", return_value=base + 40):
+            self.assertEqual(voiceclips.link_dialogs(self.db), 0)
+        self.assertIsNone(self.row(clip)["dialog_id"])
+        conn = voiceclips.connect(self.db)
+        conn.execute("UPDATE dialogs SET ts_end=? WHERE id='answering'", (base + 60,))
+        conn.commit()
+        conn.close()
+        with mock.patch.object(voiceclips.time, "time", return_value=base + 100):
+            self.assertEqual(voiceclips.link_dialogs(self.db), 1)
+        self.assertEqual(self.row(clip)["dialog_id"], "answering")
+
+    def test_an_ended_dialog_that_overlaps_the_clip_does_not_win_over_a_newer_one_still_open(self):
+        base = time.time() - 600
+        self.insert_dialog("older", "voice", base - 20, base + 3)
+        self.insert_dialog("newer", "voice", base + 1, None)
+        clip = self.heard(base + 2)
+        with mock.patch.object(voiceclips.time, "time", return_value=base + 40):
+            self.assertEqual(voiceclips.link_dialogs(self.db), 0)
+        conn = voiceclips.connect(self.db)
+        conn.execute("UPDATE dialogs SET ts_end=? WHERE id='newer'", (base + 30,))
+        conn.commit()
+        conn.close()
+        with mock.patch.object(voiceclips.time, "time", return_value=base + 100):
+            voiceclips.link_dialogs(self.db)
+        self.assertEqual(self.row(clip)["dialog_id"], "newer")
+
+    def test_a_request_inside_a_dialog_that_is_still_open_is_linked_at_once_when_nothing_else_covers_it(self):
+        """The feed links at 35 s: a clip with one clear dialog must not wait for the «ended» line because an earlier dialog's tail touches it."""
+        base = time.time() - 40
+        self.insert_dialog("previous", "voice", base - 20, base - 5)
+        self.insert_dialog("answering", "voice", base - 3, None)
+        clip = self.heard(base)
+        self.assertEqual(voiceclips.link_dialogs(self.db), 1)
+        self.assertEqual(self.row(clip)["dialog_id"], "answering")
+
+    def test_the_first_request_after_a_restart_that_cut_a_dialog_is_linked_at_once_to_the_new_dialog(self):
+        base = time.time() - 40
+        self.insert_dialog("cut", "voice", base - 300, None)
+        self.insert_dialog("new", "voice", base - 2, base + 20)
+        clip = self.heard(base + 3)
+        self.assertEqual(voiceclips.link_dialogs(self.db), 1)
+        self.assertEqual(self.row(clip)["dialog_id"], "new")
 
     def test_an_archive_made_before_the_station_column_is_migrated_in_place(self):
         conn = sqlite3.connect(self.db)

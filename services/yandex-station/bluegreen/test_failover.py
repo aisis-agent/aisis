@@ -1,6 +1,7 @@
-"""aisis-failover's `asr` component: Wyoming is restarted only on the gateway's explicit 503, never because the gateway itself
-is down, does not know the route, or skipped the probe for live traffic (found in review: a dead gateway made the watchdog
-restart a healthy recognizer that Home Assistant shares). A probe without a verdict neither counts nor clears a failure.
+"""aisis-failover's `asr` component: Wyoming is restarted on the gateway's 503 and 504 (the recognizer answered wrongly or not at all), never
+because the gateway itself is down (an alert only: a dead gateway made the watchdog restart a healthy recognizer that Home Assistant shares),
+does not know the route, or skipped the probe for live traffic. A probe without a verdict neither counts nor clears a failure; a crash loop
+(failures between 200s) alerts too (ticket #162).
 
 The `pm` component is the voice assistant's ChatGPT reserve bridge (aisis-station-pm). It cannot run without the browser the pm
 product owns on the debugging port, so while that port has no listener the bridge's failed probe is no verdict (2026-11-27: the
@@ -53,11 +54,11 @@ class AsrComponentTest(unittest.TestCase):
     def verdict(self, status):
         """probe_component's verdict for the asr component against a server answering `status` (None: nothing listens)."""
         if status is None:
-            comp = failover.Component("asr", "http", "http://127.0.0.1:1/healthz/asr", fails_on=503)
+            comp = dataclasses.replace(self.asr, target="http://127.0.0.1:1/healthz/asr")
             return watchdog(self.state_dir).probe_component(comp)[0]
         server = serve(status)
         try:
-            comp = failover.Component("asr", "http", f"http://127.0.0.1:{server.server_port}/healthz/asr", fails_on=503)
+            comp = dataclasses.replace(self.asr, target=f"http://127.0.0.1:{server.server_port}/healthz/asr")
             return watchdog(self.state_dir).probe_component(comp)[0]
         finally:
             server.shutdown()
@@ -72,11 +73,43 @@ class AsrComponentTest(unittest.TestCase):
         self.assertIs(self.verdict(200), True)
         self.assertIs(self.verdict(503), False)
 
-    def test_a_dead_gateway_a_missing_route_or_a_skipped_probe_is_no_verdict(self):
-        for status, why in ((None, "connection refused"), (404, "gateway predates /healthz/asr"),
-                            (501, "no recognizer configured"), (202, "live utterances in flight"),
-                            (504, "recognizer slow, refused or unreachable")):
+    def test_a_missing_route_or_a_skipped_probe_stays_no_verdict(self):
+        for status, why in ((404, "gateway predates /healthz/asr"), (501, "no recognizer configured"), (202, "live utterances in flight")):
             self.assertIsNone(self.verdict(status), why)
+
+    def test_a_dead_gateway_and_a_dead_recognizer_fail_the_probe(self):
+        """Ticket #162: nothing answering (refused) and the gateway's 504 (recognizer unreachable or hung) are failures, no longer silence."""
+        self.assertIs(self.verdict(None), False)
+        self.assertIs(self.verdict(504), False)
+
+    def test_only_an_answer_of_the_recognizer_side_restarts_the_unit(self):
+        """A dead gateway is an alert only (restarting Wyoming, shared with Home Assistant, cannot bring it back); 503 and 504 restart."""
+        self.assertFalse(self.asr.restarts_on("http 0"))
+        self.assertTrue(self.asr.restarts_on("http 503"))
+        self.assertTrue(self.asr.restarts_on("http 504"))
+
+    def test_a_hung_gateway_is_judged_within_the_probe_timeout(self):
+        """Ticket #162: bounded wait. A server that never answers fails the probe after its timeout instead of holding the probe."""
+        release = threading.Event()
+
+        class Hang(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                release.wait(5)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Hang)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(release.set)
+        comp = dataclasses.replace(self.asr, target=f"http://127.0.0.1:{server.server_port}/healthz/asr", timeout=0.3)
+        started = time.monotonic()
+        ok, detail = watchdog(self.state_dir).probe_component(comp)
+        self.assertLess(time.monotonic() - started, 2.0)
+        self.assertIs(ok, False)
+        self.assertFalse(comp.restarts_on(detail))
 
     def test_two_503s_restart_the_recognizer_and_a_verdictless_probe_in_between_does_not_reset_the_count(self):
         dog = watchdog(self.state_dir)
@@ -109,6 +142,75 @@ class AsrComponentTest(unittest.TestCase):
         self.assertEqual(restarts, [])
         tick()
         self.assertEqual(restarts, [("wyoming-whisper.service", 600.0)])  # the second 503; a restart cannot fix a full disk, so not every minute
+
+    def run_asr(self, answers):
+        """One background asr probe per answer through tick(); returns (dog, restarts, alerts)."""
+        dog = watchdog(self.state_dir)
+        queue = iter(answers)
+        restarts, alerts = [], []
+        with ThreadPoolExecutor(max_workers=2) as pool, \
+                mock.patch.object(failover, "COMPONENTS", (self.asr,)), \
+                mock.patch.object(dog, "probe_component", side_effect=lambda comp: next(queue)), \
+                mock.patch.object(dog, "restart_unit", side_effect=lambda unit, key, cooldown: restarts.append(unit)), \
+                mock.patch.object(dog, "notify", side_effect=alerts.append), \
+                mock.patch.object(dog, "maintenance", return_value=False), \
+                mock.patch.object(failover.bgctl, "active_color", return_value="blue"), \
+                mock.patch.object(failover.bgctl, "health", return_value={"ok": True}), \
+                mock.patch.object(dog, "_probe_switch", return_value=(True, "ok")), \
+                mock.patch.object(failover.speaker_clock, "probe", return_value=(True, "ok")):
+            for _ in answers:
+                dog.ticks = 0
+                dog.tick(pool)
+                for _ in range(200):
+                    if dog.pending["asr"].done():
+                        break
+                    time.sleep(0.01)
+                dog.tick(pool)
+        return dog, restarts, alerts
+
+    def test_consecutive_refused_probes_alert_once_and_open_an_incident_without_a_restart(self):
+        dog, restarts, alerts = self.run_asr([(False, "http 0")] * 4)
+        self.assertEqual(restarts, [])
+        self.assertTrue(dog.trackers["asr"].incident)
+        self.assertEqual(len(alerts), 1)
+        self.assertIn("перезапуск не поможет", alerts[0])
+
+    def test_a_recognizer_answering_504_is_restarted_once_per_cooldown_then_alerts(self):
+        dog, restarts, alerts = self.run_asr([(False, "http 504")] * 2)
+        self.assertEqual(restarts, ["wyoming-whisper.service"])
+        self.assertEqual(len(alerts), 1)
+        self.assertIn("перезапускаю", alerts[0])
+
+    def test_a_sustained_outage_keeps_restarting_on_the_cooldown_cadence(self):
+        """Consecutive failures are an outage, not a crash loop: the flap label needs a healthy answer among them."""
+        dog, restarts, alerts = self.run_asr([(False, "http 503")] * 5)
+        self.assertNotIn("flapping", " ".join(alerts))
+        self.assertGreater(len(restarts), 1)   # restart_unit is mocked: its own cooldown is not in play, only the flap verdict could stop these
+        self.assertNotIn("flapping", dog.trackers["asr"].detail)
+
+    def test_an_outage_after_a_long_healthy_stretch_is_restarted_not_labelled_a_crash_loop(self):
+        dog, restarts, alerts = self.run_asr([(True, "http 200")] * 3 + [(False, "http 503")] * 4)
+        self.assertGreater(len(restarts), 1)
+        self.assertNotIn("flapping", dog.trackers["asr"].detail)
+
+    def test_a_crash_loop_alerts_instead_of_clearing_the_count(self):
+        """Ticket #162: unreachable, 200, unreachable, 200, unreachable: the 200s used to reset the counter every time."""
+        down, up = (False, "http 504"), (True, "http 200")
+        dog, restarts, alerts = self.run_asr([down, up, down, up, down])
+        self.assertTrue(dog.trackers["asr"].incident)
+        self.assertEqual(len(alerts), 1)
+        self.assertIn("flapping", alerts[0])
+        self.assertEqual(restarts, [])
+
+    def test_a_stable_recognizer_clears_the_flap_and_the_incident(self):
+        down, up = (False, "http 504"), (True, "http 200")
+        dog, _, alerts = self.run_asr([down, up, down, up, down] + [up] * 6)
+        self.assertFalse(dog.trackers["asr"].incident)
+        self.assertTrue(any("восстановлен" in alert for alert in alerts))
+
+    def test_no_verdict_answers_never_alert_or_restart(self):
+        dog, restarts, alerts = self.run_asr([(None, "http 404"), (None, "http 501"), (None, "http 202")] * 3)
+        self.assertEqual((restarts, alerts), ([], []))
 
     def test_a_slow_asr_probe_does_not_hold_up_the_tick(self):
         """background=True is why: the quasar failover decision of a tick must not wait for a hung recognizer's probe."""

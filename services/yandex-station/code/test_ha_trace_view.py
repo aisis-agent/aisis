@@ -58,7 +58,7 @@ class ClipPost(unittest.TestCase):
         self.assertIn(LOGBOOK_LINE[1], lines)
         start, end = self.lines.call_args.args[1:]
         self.assertAlmostEqual(start, CLIP["ts"] - trace_view.MATCH_BEFORE_S)
-        self.assertAlmostEqual(end, CLIP["ts"] + 5 + trace_view.MATCH_AFTER_S)
+        self.assertAlmostEqual(end, CLIP["ts"] + 5)      # the window a next phrase closed ends there, not MATCH_AFTER_S later
 
     def test_a_noise_clip_never_borrows_a_neighbours_ha_actions(self):
         with mock.patch.object(clipfeed.dialogstore, "traces_between", return_value=[HOOK_TRACE]), \

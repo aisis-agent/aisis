@@ -2,7 +2,7 @@
 
 When the grammar, the quasar layer and the skills read nothing (or the brain says it did not understand), the speaker looks for what
 the owner most plausibly meant and asks ONE short question about it («Поставить телевизор на паузу?»; two options at most). The
-answer goes through the repair dialog (correction.py): «да» runs the option, a choice word picks one, «нет» offers the kinds of action
+answer goes through the repair dialog (correction.py): «да» runs the option, a choice word picks one, «нет» asks what to do instead
 this home has. Nothing runs from a guess without that spoken «да».
 
 Evidence, all of it real (nothing is made up that the home or the grammar does not have):
@@ -46,6 +46,7 @@ MAX_HEARD_CHARS = 60
 ASK_MAX_WORDS = 6    # before the brain a longer phrase is chit-chat or a question
 GRAMMAR_EXTRA_COST = 0.3   # a heard word a pinned phrase does not hold costs this much (a device name's extra word costs 0.1)
 CATALOG_MAX_AGE_S = 5.0    # the live states are reused for this long
+BARE_VERB_SCORE = 0.8      # a lone verb names its candidates by state alone: the same for all of them
 
 # Words that carry no action: heard or in a phrase they neither confirm nor contradict it.
 _PREPOSITIONS = frozenset(("на", "в", "во", "по", "к", "с", "со", "из", "у", "о", "об", "для", "про", "за", "от", "до"))
@@ -117,6 +118,22 @@ class Option:
     detail: str            # the entity id or the intent id (the trace)
     says: tuple[str, ...]  # what a reply may say to pick it: the whole phrase, the device's name, the verb
     call: HaCall | None = None
+
+
+@dataclass(frozen=True)
+class Named:
+    """The one light a command named exactly (`Clarifier.named_light`) and the call that does what the verb said."""
+    entity: Entity
+    call: HaCall
+
+    @property
+    def unavailable(self) -> str | None:
+        """What to say when Home Assistant sees the light unavailable: nothing is called, and it is not an unknown device."""
+        if self.entity.state not in _DEAD:
+            return None
+        head = self.entity.name.split()[0] if self.entity.name.split() else ""
+        ending = "на" if head.endswith(("а", "я")) else "ны" if head.endswith(("ы", "и")) else "но" if head.endswith(("о", "е")) else "ен"
+        return f"{self.entity.name[:1].upper()}{self.entity.name[1:]} сейчас недоступ{ending}."
 
 
 class Home(Protocol):
@@ -224,6 +241,43 @@ class Words:
         return 0.8 if _close(kh, kw) or _close(stem(heard), stem(wanted)) else 0.0
 
 
+def unglue(words: Words, heard: Sequence[str], name: Sequence[str]) -> list[str]:
+    """The heard words with one that glues two neighbouring words of the device's name («ультралампу» for «ультра лампа») split into them."""
+    said: list[str] = []
+    for word in heard:
+        pair = next(((a, b) for a, b in zip(name, name[1:]) if len(word) >= 6 and words.score(word, a + b) >= 0.8), None)
+        said.extend(pair if pair else (word,))
+    return said
+
+_DIMINUTIVES = (("лампочк", "ламп"),)   # «ультралампочка» is «ультра лампа»; a diminutive is listed only when the home says it that way
+_SELF = frozenset(("я", "мы", "мне", "меня", "нам", "нас"))   # a short phrase that opens with one is about the speaker, not a title to play
+
+
+def _base(word: str) -> str:
+    """A word without its case ending, spelled as the catalog and far-field speech spell it alike: «студию», «студия», «студии» are «студ»."""
+    base = stem(word)
+    if len(base) > 4 and base.endswith("и"):   # the stemmer leaves «студи» for «студию» and «студ» for «студия»
+        base = base[:-1]
+    for small, plain in _DIMINUTIVES:
+        if base.endswith(small):
+            base = base[:-len(small)] + plain
+    return base
+
+
+def content_words(text: str) -> list[str]:
+    """The words of a name or of what was heard that say which thing is meant: no preposition, pronoun or filler."""
+    return [word for word in tokens(text) if word not in _NOISE]
+
+
+def name_keys(words: Sequence[str]) -> frozenset[str]:
+    """The spellings a name has when it is said together, apart, with a hyphen, in any case: the words joined with only the last one's ending cut
+    (a glued «ультралампу» keeps its middle), and with every word's ending cut («лампу студии» for «лампа студии»). Two names are one name when
+    they share a key. Exact by construction: a word that is merely like another has no key in common with it."""
+    if not words:
+        return frozenset()
+    return frozenset(("".join(words[:-1]) + _base(words[-1]), "".join(_base(word) for word in words)))
+
+
 def nearness(words: Words, heard: Sequence[str], phrase: Sequence[str], name: frozenset[str] = frozenset(),
              extra_cost: float = _EXTRA_CONTENT) -> tuple[float, bool]:
     """How much of `phrase` the heard words hold (prepositions count a third), less a little for each heard word of its own, and whether the
@@ -294,15 +348,13 @@ class Clarifier:
     """Candidates for an unread phrase of one speaker, from the home, the grammar and the dialog."""
 
     def __init__(self, grammar: Grammar, classify: Callable[[str], Decision | None], executable: Callable[[Decision, str], bool],
-                 home: Home | None = None, *, now: Callable[[], datetime], monotonic: Callable[[], float],
-                 abilities: Callable[[], Sequence[str]] = lambda: ()) -> None:
+                 home: Home | None = None, *, now: Callable[[], datetime], monotonic: Callable[[], float]) -> None:
         self.grammar = grammar
         self.classify = classify
         self.executable = executable
         self.home = home
         self.now = now
         self.monotonic = monotonic
-        self.abilities = abilities
         self.words = Words(grammar.groups)
         self.recent: dict[str, list[tuple[float, list[str]]]] = {}
         self._pinned: list[tuple[str, str, Decision]] | None = None
@@ -356,14 +408,15 @@ class Clarifier:
         for entity in entities:
             name = fold(entity.name)
             name_words = frozenset(tokens(name))
-            if self._room_conflict(heard, name_words):
+            said = unglue(self.words, heard, tokens(name))
+            if self._room_conflict(said, name_words):
                 continue
             for verb in _verbs(entity):
                 if not name and not verb.nameless:
                     continue   # a device whose name nobody can say is only ever «the one that plays»
                 best = 0.0
                 for template in verb.phrases:
-                    score, missing = nearness(self.words, heard, tokens(template.format(n=name)), name_words)
+                    score, missing = nearness(self.words, said, tokens(template.format(n=name)), name_words)
                     if missing and not verb.nameless:
                         continue
                     best = max(best, score - (_NAME_MISSING if missing else 0.0))
@@ -410,6 +463,72 @@ class Clarifier:
             picked.append(option)
         return picked
 
+    async def bare_verb(self, heard_text: str) -> list[Option]:
+        """What a lone verb («выключи», «включи») can apply to right now: lamps that are on, a player that is paused. A lamp that is off is never
+        listed for «включи» (every lamp of the home would be). Empty for anything but one word."""
+        heard = tokens(heard_text)
+        if len(heard) != 1:
+            return []
+        found: list[Option] = []
+        for entity in await self.refresh():
+            name = fold(entity.name)
+            for verb in _verbs(entity):
+                if not name or (verb is ON and entity.domain in _ON_OFF_DOMAINS):
+                    continue
+                if not any(self.words.score(heard[0], phrase.split()[0]) >= 0.9 for phrase in verb.phrases):
+                    continue
+                phrase = " ".join(verb.phrases[0].format(n=name).split())
+                call = HaCall(entity.domain, verb.service, entity.entity_id, entity.name, verb.expect, verb.done)
+                found.append(Option(phrase, " ".join(verb.ask.format(n=accusative(name)).split()), BARE_VERB_SCORE, "home", entity.entity_id,
+                                    _says(phrase, tuple(dict.fromkeys(tokens(name)))), call))
+        return found
+
+    async def named_light(self, heard_text: str) -> Named | None:
+        """«Выключи ультралампу»: an on or off verb and nothing but the name of ONE light of the catalog, however it is spelled (together,
+        apart, hyphenated, in any case, a diminutive). Exact, never near: a name that is merely like a catalog name is a question (`options`),
+        and any word that is no part of the command (an extra word, a negation, a question) makes it no command. None: not that."""
+        spoken = tokens(heard_text)
+        canon = self.grammar.canon
+        if "?" in heard_text or any(word in canon.negation or word in canon.question_words for word in spoken):
+            return None
+        said = [word for word in spoken if word not in canon.wake and word not in canon.lead_in and word not in canon.fillers]
+        forms = self.grammar.lexicon_forms
+        verbs = ((ON, forms.get("on_verb", ())), (OFF, forms.get("off_verb", ())))
+        match = None
+        for at in (0, -1):      # «выключи ультралампу» and «ультралампу выключи»
+            for verb, names in verbs:
+                if said and match is None and self.words.member(said[at], names):
+                    match = (verb, said[1:] if at == 0 else said[:-1])
+        if match is None:
+            return None
+        verb, rest = match
+        heard = name_keys(content_words(" ".join(rest)))
+        found = [entity for entity in await self.refresh() if entity.domain == "light" and heard & name_keys(content_words(entity.name))]
+        if not heard or len(found) != 1:
+            return None
+        entity = found[0]
+        return Named(entity, HaCall(entity.domain, verb.service, entity.entity_id, entity.name, verb.expect, verb.done))
+
+    async def names_home_thing(self, query: str) -> bool:
+        """The words of a music request are the name of something of the home (a catalog entity under any spelling, a room, a kind of device) or a
+        short statement about the speaker («я работаю»): none of these is a title to play, whatever the library holds under that name."""
+        words, content = tokens(query), content_words(query)
+        if not content:
+            return False
+        if len(words) <= 2 and words[0] in _SELF:
+            return True
+        forms = [form for group in ("rooms", "devices") for named in self.grammar.groups.get(group, {}).values() for form in named]
+        forms += [*self.grammar.lexicon_forms.get("light_words", ()), *self.grammar.lexicon_forms.get("ac_words", ())]
+        if all(self.words.member(word, forms) for word in content):
+            return True
+        heard = name_keys(content)
+        return any(heard & name_keys(content_words(entity.name)) for entity in await self.refresh())
+
+    @staticmethod
+    def short_question(options: Sequence[Option]) -> str:
+        """«Что выключить?» for several candidates of a lone verb: they are not read out, the answer picks one."""
+        return f"Что {options[0].ask.partition(' ')[0]}?"
+
     # -- wording ---------------------------------------------------------------
     @staticmethod
     def question(options: Sequence[Option]) -> str:
@@ -420,7 +539,7 @@ class Clarifier:
 
     async def refresh(self, max_age: float = CATALOG_MAX_AGE_S) -> Sequence[Entity]:
         """The catalog with the live states; a read younger than `max_age` is reused (a turn that reaches the brain must not wait for Home Assistant
-        twice), the last good copy when Home Assistant does not answer (it names the kinds of action)."""
+        twice), the last good copy when Home Assistant does not answer (the last known states still help a question)."""
         if self.home is not None and (not self._entities or self.monotonic() - self._read_at > max_age):
             try:
                 self._entities = tuple(await self.home.entities())
@@ -429,27 +548,15 @@ class Clarifier:
                 LOG.warning("clarify_home_unavailable class=%s", type(err).__name__)
         return self._entities
 
-    def kinds(self) -> tuple[str, ...]:
-        """The kinds of action this home has, in the owner's words: from the last read catalog and the abilities the adapter has."""
-        domains = {entity.domain for entity in self._entities}
-        found: list[str] = []
-        if "light" in domains:
-            found.append("свет")
-        if any(entity.entity_id.startswith("climate.") for entity in self._entities):
-            found.append("кондиционер")
-        found += [fold(entity.name) for entity in self._entities if entity.domain == "media_player" and entity.name][:2]
-        found += list(self.abilities())
-        return tuple(dict.fromkeys(found))[:5]
-
     def describe(self, heard_text: str, denied: bool = False) -> str:
-        """What the speaker says when no option is left: what was heard (or that nothing was) and what can be asked for. No request to repeat."""
+        """What the speaker says when no option is left: what was heard (or that nothing was), and the short question. No request to repeat and
+        no list of what could be done (the owner knows his home; a list only costs speech time)."""
         spoken = heard_text.strip(" .,!?…;:-—«»\"'")[:MAX_HEARD_CHARS]
-        kinds = self.kinds()
         if denied:
-            return f"Тогда что сделать: {_or_list(kinds)}?" if kinds else "Тогда что сделать?"
+            return "Тогда что сделать?"
         if not spoken:
-            return f"Ничего не расслышал. Что сделать: {_or_list(kinds)}?" if kinds else "Ничего не расслышал. Что сделать?"
-        return f"Прозвучало «{spoken}», но что сделать, не ясно: {_or_list(kinds)}?" if kinds else f"Прозвучало «{spoken}», но что сделать, не ясно."
+            return "Ничего не расслышал. Что сделать?"
+        return f"Прозвучало «{spoken}», но что сделать, не ясно."
 
 
 _VALUE_SLOTS = frozenset(("number", "ordinal", "percent", "delta", "duration", "clock", "text", "word"))
@@ -480,7 +587,3 @@ def _says(phrase: str, name: tuple[str, ...]) -> tuple[str, ...]:
     """What a reply may say to pick this option: the whole phrase, the device's name, the verb."""
     head = phrase.partition(" ")[0]
     return tuple(dict.fromkeys(item for item in (phrase, " ".join(name), head) if item))
-
-
-def _or_list(items: Sequence[str]) -> str:
-    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " или " + items[-1]

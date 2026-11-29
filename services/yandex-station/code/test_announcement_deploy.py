@@ -389,6 +389,29 @@ class UnitCompanionTests(unittest.TestCase):
         self.assertEqual((self.app / "stt_wyoming.py").read_text(), self.old)
         self.assertFalse(self.trace.exists())
 
+    def test_stt_ships_the_wake_window_and_the_guards_modules_it_imports_and_rolls_them_back(self):
+        """Tickets #154/#160: the gateway grew modules (wake_window, wake_word, stt_tuning, tone_guard, hint_echo ...); `unit stt` carried none of them."""
+        new_modules = ("wake_window", "wake_word", "stt_tuning", "tone_guard", "hint_echo")
+        source = "import wake_window\nimport wake_word\nimport stt_tuning\nimport tone_guard\nimport hint_echo\nVERSION = 'new'\n"
+        (self.app / "stt_wyoming.py").write_text(self.old)
+        (self.app / "wake_word.py").write_text("VERSION = 'old'\n")   # a module the old gateway already had: restored, not removed
+        modules = {f"{name}.py": f"VERSION = 'new {name}'\n" for name in new_modules}
+        result = self.deploy_unit("stt", "stt_wyoming.py", source, **modules)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name, text in modules.items():
+            self.assertEqual((self.app / name).read_text(), text)
+        self.assertEqual(self.restarts()[0]["modules"]["tone_guard.py"], "VERSION = 'new tone_guard'\n")
+        self.trace.unlink()
+        for name in new_modules:   # the same update, refused by the health check: back to the previous files
+            (self.app / f"{name}.py").unlink()
+        (self.app / "wake_word.py").write_text("VERSION = 'old'\n")
+        (self.app / "stt_wyoming.py").write_text(self.old)
+        self.env["TEST_HEALTH_EXIT"] = "22"
+        result = self.deploy_unit("stt", "stt_wyoming.py", source, **modules)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual({path.name: path.read_text() for path in self.app.glob("*.py")},
+                         {"adapter.py": self.old, "stt_wyoming.py": self.old, "wake_word.py": "VERSION = 'old'\n"})
+
     def test_failed_stt_health_restores_the_previous_modules_and_removes_the_new_one(self):
         (self.app / "stt_wyoming.py").write_text(self.old)
         for name in ("spotter_clips.py", "voiceclips.py"):

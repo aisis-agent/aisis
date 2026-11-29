@@ -134,6 +134,23 @@ class CursorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await caps.answer("st", more=True), capabilities.WRAP)
         self.assertEqual(await caps.answer("st"), first)       # the cursor is gone: the list starts over
 
+    async def test_a_follow_up_across_the_day_evening_boundary_repeats_and_skips_no_group(self):
+        """The cursor holds the groups already said, not an offset into an order that changes with the hour (ticket #284)."""
+        clock = Clock(datetime(2026, 11, 22, 16, 59))
+        caps, _ = build(clock=clock)
+        first = await caps.answer("st")                       # DAY order: light, climate, timers
+        self.assertIn("таймеры", first)
+        self.assertNotIn("музыка", first)
+        clock.now = datetime(2026, 11, 22, 17, 1)             # EVENING order puts music before the timers
+        second = await caps.answer("st", more=True)
+        self.assertNotIn("таймеры", second)                   # not said twice
+        self.assertNotIn("управление светом", second)
+        for ability in ("музыка", "погода", "время, дата"):
+            self.assertIn(ability, second)                    # none of the rest is skipped
+        third = await caps.answer("st", more=True)
+        self.assertIn("справка о том, что включено", third)
+        self.assertEqual(await caps.answer("st", more=True), capabilities.WRAP)
+
     async def test_a_follow_up_with_nothing_to_follow_is_not_an_answer(self):
         caps, clock = build()
         self.assertIsNone(await caps.answer("st", more=True))

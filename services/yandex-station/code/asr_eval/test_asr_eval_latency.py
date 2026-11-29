@@ -1,6 +1,7 @@
 """The latency harness against the real gateway protocol: quiet clips, clips with no final, the default work directory, private modes."""
 import array
 import asyncio
+import hashlib
 import os
 import stat
 import sys
@@ -8,6 +9,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
@@ -16,7 +18,7 @@ except ImportError:
     sys.modules.setdefault("speech_frontend", types.ModuleType("speech_frontend"))   # CI has no numpy: only the import is satisfied
 
 import aiohttp  # noqa: E402
-from aiohttp.test_utils import TestServer  # noqa: E402
+from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 
 import stt_wyoming  # noqa: E402
 from asr_eval import latency, private, tier_a, tier_b, tier_c, wyoming_batch  # noqa: E402
@@ -155,3 +157,71 @@ class PrivateModes(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReplayIsolation(unittest.TestCase):
+    """Ticket #163: replaying stored audio must be as harmless as a unit test: never the live gateway by accident."""
+
+    def test_the_live_gateway_port_is_refused_without_the_flag(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AISIS_STT_PORT", None)
+            for url in ("ws://127.0.0.1:31121/", "ws://localhost:31121"):
+                with self.assertRaises(SystemExit):
+                    latency.guard_url(url, False)
+            with self.assertRaises(SystemExit):
+                latency.guard_port(31121, False)
+            self.assertEqual(latency.guard_url("ws://127.0.0.1:31121/", True), "ws://127.0.0.1:31121/")
+
+    def test_a_configured_live_port_is_the_one_refused(self):
+        with mock.patch.dict(os.environ, {"AISIS_STT_PORT": "40000"}):
+            with self.assertRaises(SystemExit):
+                latency.guard_port(40000, False)
+            self.assertEqual(latency.guard_port(31121, False), 31121)
+
+    def test_another_host_is_refused(self):
+        with self.assertRaises(SystemExit):
+            latency.guard_url("ws://192.0.2.10:31221/", False)
+
+    def test_the_default_is_the_isolated_port(self):
+        self.assertEqual(latency.guard_url(f"ws://127.0.0.1:{latency.ISOLATED_PORT}/", False), f"ws://127.0.0.1:{latency.ISOLATED_PORT}/")
+        self.assertNotEqual(latency.ISOLATED_PORT, latency.PRODUCTION_PORT)
+
+    def test_measure_without_url_goes_to_the_isolated_gateway_and_serve_refuses_the_live_port(self):
+        with mock.patch.object(latency.asyncio, "run", side_effect=lambda coro: coro.close() or {}) as run, \
+                mock.patch.object(latency, "measure", side_effect=lambda url, *args: url) as measure:
+            self.assertEqual(latency.main(["measure", "--manifest", "m", "--out", "o", "--engine", "e"]), 0)
+            self.assertEqual(measure.call_args.args[0], f"ws://127.0.0.1:{latency.ISOLATED_PORT}/")
+        with self.assertRaises(SystemExit):
+            latency.main(["serve", "--uri", "tcp://127.0.0.1:1", "--port", "31121"])
+
+    def test_a_replay_leaves_the_production_state_untouched(self):
+        """Before and after checksums of the live files (the TV pause state, dialogs db, archive, clip feed) around a session on the isolated gateway."""
+        with tempfile.TemporaryDirectory() as live, tempfile.TemporaryDirectory() as work:
+            files = {name: Path(live, name) for name in ("tvpause-state.json", "dialogs.sqlite3", "clipfeed.json")}
+            archive = Path(live, "archive")
+            archive.mkdir()
+            files["archive/clip.wav"] = archive / "clip.wav"
+            for name, path in files.items():
+                path.write_bytes(name.encode())
+
+            def checksums():
+                return {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in files.items()}
+
+            before = checksums()
+            live_env = {"AISIS_TVPAUSE_STATE": str(files["tvpause-state.json"]), "AISIS_DIALOGS_DB": str(files["dialogs.sqlite3"]),
+                        "AISIS_VOICE_ARCHIVE": str(archive), "AISIS_CONFIG_DIR": live}
+            with mock.patch.dict(os.environ, live_env):
+                gateway = latency.make_gateway("tcp://127.0.0.1:1", Path(work), 800)
+                gateway.vad_factory = LoudIsSpeech                    # CI has no webrtcvad
+                self.assertIsNone(gateway.tv)                       # no activation reaches the TV pause
+                self.assertFalse(gateway.archive_enabled)
+                self.assertTrue(gateway.db_path().startswith(work))    # history goes to the throw-away folder
+
+                async def session():
+                    async with TestClient(TestServer(gateway.app())) as client:
+                        async with client.ws_connect("/") as ws:
+                            await ws.send_json({"sample_rate": 16000})
+                            await ws.send_json({"type": "finish"})
+                            await ws.receive_json(timeout=3)
+                asyncio.run(session())
+            self.assertEqual(checksums(), before)

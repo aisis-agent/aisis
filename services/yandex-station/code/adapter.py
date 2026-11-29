@@ -19,7 +19,7 @@ import sqlite3
 import sys
 import time
 import uuid
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from typing import Any
 from aiohttp import ClientError, ClientSession, ClientTimeout, TCPConnector, WSMsgType, web
 
@@ -36,6 +36,7 @@ import ha_client
 import hypothesis_store
 import intent_route
 import jev
+import fast_tier
 import laya_route
 import led_animation
 import classifier_journal
@@ -61,6 +62,8 @@ HA_READ_TIMEOUT_S = 3.0        # a read of Home Assistant inside a voice turn: t
 HYPOTHESES_MAX_BYTES = 49152   # /asr/hypotheses: an NBest of a few readings is a few kilobytes
 BRACHO_REFERENCE = "5cd1ffa5dbb4419cb5766435139c6d92"
 ERROR_REPLY = "Не удалось получить ответ ChatGPT. Проверь авторизацию и подключение. Я не буду повторять запрос автоматически."
+SPEECH_CACHE_ENTRIES = 64        # /v1/audio/speech: encoded clips kept in memory (~20 kB each)
+SPEECH_CACHE_MAX_CHARS = 200     # a longer line is a one-off answer, never repeated
 
 
 EXTRACT_PROMPT = ('Из диалога голосового ассистента выпиши устойчивые факты о владельце и его доме: '
@@ -198,6 +201,15 @@ class Adapter:
         self.jev_session: ClientSession | None = None
         self.jev_task: asyncio.Task | None = None
         self.jev_pending: set[asyncio.Task] = set()
+        # The fast tier (fast_tier.py): one ~0.25 s Cerebras call that answers banter and replaces a brain call on recognition noise.
+        # AISIS_FAST_TIER=off|shadow|on (default off) plus CEREBRAS_KEY; `on` acts per class in AISIS_FAST_ACT (banter, garbled; default none).
+        self.fast_settings = fast_tier.settings_from_env(self.env)
+        self.fast: fast_tier.FastTier | None = None
+        self.fast_session: ClientSession | None = None
+        self.fast_task: asyncio.Task | None = None
+        self.fast_pending: set[asyncio.Task] = set()
+        self.fast_strong_at: dict[str, float] = {}   # station -> when the strong brain last answered it (fast_tier.STICKY_S)
+        self.fast_shadow_db = self.env.get("AISIS_FAST_SHADOW_DB", str(Path.home()/".local/state/aisis/fast-shadow.sqlite3"))
         # The /laya quality envelope (laya_quality.py): built on the first request; its Jev session exists only once Jev is asked.
         self.laya_envelope: laya_quality.Envelope | None = None
         self.laya_jev: jev.JevClient | None = None
@@ -235,6 +247,8 @@ class Adapter:
         self.dialogs_db = self.env.get("AISIS_DIALOGS_DB", dialogstore.DB_PATH)
         self.locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.tts_limit = asyncio.Semaphore(2)
+        # Encoded speech of recent short lines, so a repeated fixed reply («Не расслышал. Повтори, пожалуйста.») skips a ~1.5 s synthesis.
+        self.speech_cache: OrderedDict[str, bytes] = OrderedDict()
         self.alice_last: dict[str, Any] = {"ok": None, "status": None, "at": None}
         self.http: ClientSession | None = None
         self.corrector: asr_correct.Corrector | None = None
@@ -331,6 +345,22 @@ class Adapter:
                                              connector=TCPConnector(keepalive_timeout=120))
             self.jev = jev.from_env(self.env, self.jev_session, self.jev_settings)
             self.jev_task = asyncio.create_task(self._keep_jev_warm())
+        if self.fast_settings.mode != "off" and fast_tier.key_from_env(self.env):
+            self.fast_session = ClientSession(timeout=ClientTimeout(total=fast_tier.HARD_TIMEOUT_S + 0.2), trust_env=False,
+                                              connector=TCPConnector(keepalive_timeout=120))
+            self.fast = fast_tier.from_env(self.env, self.fast_session)
+            self.fast_task = asyncio.create_task(self._keep_fast_warm())
+
+    async def _keep_fast_warm(self):
+        """A warm TLS connection makes a fast-tier call ~0.25 s; a cold one adds the handshake."""
+        base = self.fast.url.split("/v1/")[0]
+        while True:
+            try:
+                async with self.fast_session.get(base, allow_redirects=False):
+                    pass
+            except (ClientError, asyncio.TimeoutError):
+                pass
+            await asyncio.sleep(25)
 
     async def _keep_jev_warm(self):
         """A warm TLS connection makes a Jev call ~0.25 s; a cold one would not fit the 0.4 s budget."""
@@ -345,6 +375,13 @@ class Adapter:
 
     async def _close_background(self):
         """Stop the background tasks before closing their shared resources."""
+        if self.fast_task is not None:
+            self.fast_task.cancel()
+            for task in self.fast_pending:
+                task.cancel()
+            await asyncio.gather(self.fast_task, *self.fast_pending, return_exceptions=True)
+        if self.fast_session is not None:
+            await self.fast_session.close()
         if self.jev_task is not None:
             self.jev_task.cancel()
             await asyncio.gather(self.jev_task, *self.jev_pending, return_exceptions=True)
@@ -406,6 +443,9 @@ class Adapter:
                 "acting": self.jev is not None and self.jev_mode == "on" and self.jev_settings.acts,
                 "threshold": self.jev_settings.threshold, "refuse": self.jev_settings.refuse,
                 "reprompt": self.jev_settings.reprompt, "stats": dict(self.jev.stats) if self.jev else {}},
+            "fast": {"mode": self.fast_settings.mode, "active": self.fast is not None, "acting": self.fast is not None and self.fast_settings.acts,
+                "act": sorted(self.fast_settings.act), "model": self.fast.model if self.fast else None,
+                "breaker_open": self.fast.breaker.open if self.fast else None, "stats": dict(self.fast.stats) if self.fast else {}},
             "laya": self._laya_status()})
 
     async def _turn_payload(self, station: str, text: str, turn: str):
@@ -682,6 +722,8 @@ class Adapter:
         station = None     # set once _turn_input has accepted the turn: a rejected one still gets its error reply
         trace = None       # opened once there is a phrase to route (utterance_trace.py)
         layer = "none"
+        fast_brain: asyncio.Future | None = None   # resolved with the strong brain's reply (or None) once the turn is final: the fast tier's shadow log joins on it
+        brain_raw = None
         try:
             station, text = self._turn_input(data)
             if text is None:   # a turn with no speech: what to say is the same line as for a phrase nobody could read
@@ -723,16 +765,27 @@ class Adapter:
                     layer = "jev"
                     trace.note(intent=jev_route.intent, asked="reprompt" if listen else None)
             if reply is None:
+                fast_route, fast_brain = await self._fast_reply(station, text)
+                if fast_route is not None:
+                    reply, listen = fast_route.text, fast_route.listen
+                    layer = "fast"
+                    from_brain = fast_route.intent == "fast.banter"   # a banter question's short answer belongs to the strong brain, which sees this exchange in the dialog log
+                    trace.note(intent=fast_route.intent, asked="reprompt" if listen else None)
+            if reply is None:
                 reply = await self.turn(station, text)
                 from_brain = True
+                brain_raw = reply
                 layer = "brain"
                 if reply_guard.is_unheard(reply):   # the brain gave up («Повтори?»): the likeliest actions, or what was heard and what can be asked for
                     route = await self.intents.unheard(station, text) if self._clarifies() else None
                     reply, listen = (route.text, route.listen) if route is not None else (correction.plain_describe(text, False), False)
                     from_brain = False
-                elif listen is False and reply.rstrip().endswith("?"):
-                    trace.note(asked="brain")
+                else:
+                    self.fast_strong_at[station] = time.monotonic()   # a brain that gave up left no context for a follow-up to need
+                    if listen is False and reply.rstrip().endswith("?"):
+                        trace.note(asked="brain")
         except asyncio.CancelledError:
+            self._fast_brain_done(fast_brain, None)
             if trace is not None:
                 trace.error("turn cancelled (the speaker's socket closed before the reply)")
                 self._store_trace(trace, "error")
@@ -743,6 +796,7 @@ class Adapter:
             layer = "error"
             if trace is not None:
                 trace.error(str(exc) if isinstance(exc, TurnError) else type(exc).__name__)
+        self._fast_brain_done(fast_brain, brain_raw)
         try:
             if self.intents is not None and station is not None:
                 self.intents.note_reply(station, reply, brain=from_brain)
@@ -825,6 +879,82 @@ class Adapter:
             utterance_trace.note(jev=self._jev_trace(verdict, "shadow", False))   # the task copied the turn's context; lands only if the record is still open
         except Exception as err:
             LOG.warning("jev_shadow_failed class=%s", type(err).__name__)
+
+    def _fast_may_act(self, station: str) -> bool:
+        """Known before the model is asked: a short answer to the brain's own question, or any follow-up within STICKY_S of a strong-brain
+        answer, needs the brain's context (whatever class the model names), so the turn does not wait for a decision it could not use."""
+        if self.intents is not None and self.intents.asked_a_question(station):
+            return False
+        return time.monotonic() - self.fast_strong_at.get(station, -fast_tier.STICKY_S) >= fast_tier.STICKY_S
+
+    async def _fast_reply(self, station: str, text: str) -> tuple[intent_route.Route | None, asyncio.Future | None]:
+        """What the fast tier lets the speaker say instead of waiting ~1.7 s for the strong brain, and the future the turn resolves with the
+        brain's reply (the shadow log joins candidate and brain text on it). `shadow` (and `on` with no class switched on, or a turn where
+        no class may act) decides concurrently with the brain call and never changes or delays a reply; `on` waits for the decision
+        (<= 0.8 s) and acts for the classes of AISIS_FAST_ACT. Fail-open: any error sends the turn to the brain."""
+        if self.fast is None:
+            return None, None
+        brain_done: asyncio.Future = asyncio.get_running_loop().create_future()
+        mode = "on" if self.fast_settings.acts else "shadow"
+        gated = not self._fast_may_act(station)
+        if not self.fast_settings.acts or gated:
+            self._fast_spawn(self._fast_shadow(text, mode, gated, brain_done))
+            return None, brain_done
+        try:
+            with utterance_trace.stage("fast"):
+                decision = await self.fast.decide(text)
+            route = await self._fast_action(station, text, decision)
+        except Exception as err:
+            LOG.warning("fast_route_failed class=%s", type(err).__name__)
+            utterance_trace.error("fast: " + type(err).__name__)
+            return None, None
+        self._fast_trace(decision, mode, route is not None)   # here, not from the spawned task: the trace may be stored before that runs
+        if route is not None:
+            self._fast_brain_done(brain_done, None)
+        self._fast_spawn(self._fast_record(text, decision, mode, route is not None, gated, brain_done))
+        return route, brain_done
+
+    async def _fast_action(self, station: str, text: str, decision: fast_tier.Decision) -> intent_route.Route | None:
+        if decision.kind not in self.fast_settings.act:
+            return None
+        if decision.kind in ("garbled", "command"):   # no tools behind the brain: both end in what the clarifier says after the brain gave up, 1.8 s sooner
+            if not self._clarifies():
+                return None
+            return await self.intents.unheard(station, text, cooldown=True, intent="fast." + decision.kind)   # what was heard and the likeliest actions; one line a minute, then the brain
+        return intent_route.Route("reply", decision.reply, intent="fast.banter", source="fast")
+
+    def _fast_spawn(self, coro) -> None:
+        task = asyncio.create_task(coro)
+        self.fast_pending.add(task)
+        task.add_done_callback(self.fast_pending.discard)
+
+    @staticmethod
+    def _fast_brain_done(future: asyncio.Future | None, brain_reply: str | None) -> None:
+        if future is not None and not future.done():
+            future.set_result(brain_reply)
+
+    @staticmethod
+    def _fast_trace(decision: fast_tier.Decision, mode: str, acted: bool) -> None:
+        utterance_trace.note(fast={"mode": mode, "kind": decision.kind, "reason": decision.reason, "ms": decision.ms, "acted": acted})
+
+    async def _fast_shadow(self, text: str, mode: str, gated: bool, brain_done: asyncio.Future) -> None:
+        try:
+            decision = await self.fast.decide(text)
+        except Exception as err:
+            LOG.warning("fast_shadow_failed class=%s", type(err).__name__)
+            return
+        self._fast_trace(decision, mode, False)
+        await self._fast_record(text, decision, mode, False, gated, brain_done)
+
+    async def _fast_record(self, text: str, decision: fast_tier.Decision, mode: str, acted: bool, gated: bool, brain_done: asyncio.Future) -> None:
+        """The decision to the log line (turn hash, never the text) and, once the turn is final, the private shadow file."""
+        LOG.info("fast_tier %s acted=%s", fast_tier.describe(decision, jev.turn_hash(text), self.fast.model, mode), acted)
+        try:
+            brain_reply = await asyncio.wait_for(asyncio.shield(brain_done), 120)
+        except asyncio.TimeoutError:
+            brain_reply = None
+        await asyncio.to_thread(fast_tier.log_shadow, self.fast_shadow_db, text, decision, self.fast.model, brain_reply,
+                                brain_unheard=None if brain_reply is None else reply_guard.is_unheard(brain_reply), acted=acted, mode=mode, gated=gated)
 
     async def processor(self, request):
         self.authorize(request)
@@ -969,10 +1099,20 @@ class Adapter:
         wanted = pinned or settings["tts_voice"]
         if wanted == "bracho" and not self.fish_key():
             raise web.HTTPServiceUnavailable(text="Fish voice credentials not configured")
+        key = hashlib.sha256(json.dumps([wanted, pinned, settings, text], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        cached = self.speech_cache.get(key)
+        if cached is not None:
+            self.speech_cache.move_to_end(key)
+            LOG.info("speech_cache hit chars=%d", len(text))
+            return web.Response(body=cached, content_type="audio/ogg")
         async with self.tts_limit:
             raw = await self._synthesize_speech(text, settings, wanted, pinned)
             ogg = await self._encode_speech(raw)
-            return web.Response(body=ogg, content_type="audio/ogg")
+        if len(text) <= SPEECH_CACHE_MAX_CHARS:
+            self.speech_cache[key] = ogg
+            while len(self.speech_cache) > SPEECH_CACHE_ENTRIES:
+                self.speech_cache.popitem(last=False)
+        return web.Response(body=ogg, content_type="audio/ogg")
 
     async def _synthesize_speech(self, text, settings, wanted, pinned):
         raw = None
@@ -1081,6 +1221,8 @@ class Adapter:
         """Why the Haiku tier cannot be asked: the router module or its key-sources file is not there (names, never contents)."""
         if "haiku" not in self._laya_fallback():
             return "disabled:aisis_laya_fallback"
+        if self._fast_corrector_wanted():
+            return "missing_config:asr_correct_provider_is_cerebras"   # the corrector's connection serves the fast model, not Haiku
         if self._claude_module() is None:
             return "missing_config:claude_primary_module"
         sources = Path(self.env.get("AISIS_CLAUDE_KEY_SOURCES") or Path.home() / ".config/aisis/claude-sources.json")
@@ -1149,6 +1291,17 @@ class Adapter:
         return self.catalog_cache[1]
 
     def _asr_corrector(self) -> asr_correct.Corrector | None:
+        if self.corrector is None and self._fast_corrector_wanted():
+            # AISIS_ASR_CORRECT_PROVIDER=cerebras: the same prompt and guards on the fast provider (~0.26 s p50 against ~1.0 s on Haiku, back-test in
+            # docs/research/speaker-latency-2026-11-29.md); the corrector's model is AISIS_FAST_MODEL, whatever asr.json says.
+            model, key = self.env.get("AISIS_FAST_MODEL", fast_tier.DEFAULT_MODEL), fast_tier.key_from_env(self.env)
+            url = self.env.get("AISIS_FAST_URL", fast_tier.DEFAULT_URL)
+            self.corrector_http = ClientSession(trust_env=False, connector=TCPConnector(keepalive_timeout=120))
+            self.corrector = asr_correct.Corrector(lambda: [fast_tier.Credential(key, "cerebras")],
+                fast_tier.corrector_post(self.corrector_http, url, self.env.get("AISIS_FAST_EFFORT") or ("low" if model.startswith("gpt-oss") else "none")),
+                self._catalog, log_db=self.env.get("AISIS_DIALOGS_DB", str(Path.home()/".local/share/aisis/dialogs.sqlite3")),
+                settings=lambda: {**asr_correct.load_settings(), "model": model})
+            self.warm_task = asyncio.create_task(self._keep_corrector_warm(url.split("/v1/")[0]))
         if self.corrector is None:
             claude = self._claude_module()
             if claude is None:
@@ -1161,6 +1314,9 @@ class Adapter:
                 log_db=self.env.get("AISIS_DIALOGS_DB", str(Path.home()/".local/share/aisis/dialogs.sqlite3")))
             self.warm_task = asyncio.create_task(self._keep_corrector_warm(claude.API_URL))
         return self.corrector
+
+    def _fast_corrector_wanted(self) -> bool:
+        return self.env.get("AISIS_ASR_CORRECT_PROVIDER", "claude").lower() == "cerebras" and fast_tier.key_from_env(self.env) is not None
 
     async def _keep_corrector_warm(self, url: str):
         """An idle TLS connection to the API is closed by the far end; a fresh handshake would cost ~200 ms of the budget."""
@@ -1267,7 +1423,9 @@ class Adapter:
 
         Called by the quasar container's fast-intent layer; the MA token stays on the
         host (music_airplay.py reads ~/.config/aisis/ma.env). `err: "no_match"`
-        tells the caller to hand the utterance to the brain instead.
+        tells the caller to hand the utterance to the brain instead. «включи студию»
+        is also `no_match` when the home has a light or a room of that name: the library
+        holding a track of the same title does not make it a music request (2026-11-28).
         """
         self.authorize(request)
         body = await request.json()
@@ -1280,6 +1438,9 @@ class Adapter:
         import music_airplay
         # `strict`: the caller guessed this was a bare band name («6 pistols»): artists only, close match only.
         strict = body.get("strict") is True
+        # No kind said («песню», «группу»): the words alone may be anything. Said, the owner asked for music by name.
+        if media_type is None and not strict and self.intents is not None and await self.intents.names_home_thing(query):
+            return web.json_response({"ok": False, "err": "no_match", "why": "home_name"})
         result = await asyncio.get_running_loop().run_in_executor(
             None, lambda: music_airplay.music_play(
                 query.strip(), "artist" if strict else media_type, early_ack=True,

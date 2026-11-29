@@ -38,7 +38,8 @@ intents:
     slots:
       level: {type: number, range: [0, 10], required: true, ask: "Какую громкость поставить?"}
       # a `text` slot may also say `no_time: true` (a value holding «через <duration>» is no reading) and
-      # `reject: [word, ..]` (a value made only of those words is no reading): reminder.in uses both
+      # `reject: [word, ..]` (a value made only of those words is no reading): reminder.in uses both; `infinitive: true` (the value opens
+      # with a verb infinitive: reminder.offer, whose only outcome is a question)
     patterns: ["{set_verb}? громкост* (на|до)? {level}"]
     guards: [not_question]     # not_negated | not_question | is_question | has:<set> | not_has:<set> (any word in a lexicon set);
                                # acting tiers (execute, confirm) get not_negated by default
@@ -122,7 +123,7 @@ intent inside each of its contexts with the context's `sample` values.
 otherwise real intents (priority >= 0, compounds included) -> arithmetic -> weather -> catch-alls (priority < 0). `route()` executes the decision
 (canned/reprompt lines, clock, timers, Home Assistant climate and colour, weather, music) and returns `reply | silent | volume | dialog_end | none`; every
 failure, a guessed (fuzzy/confirm) reading, or an executor owned by the quasar container is `none`, so the old path continues untouched.
-Reprompts (the catch-alls `asr.*` of tier `reprompt`; their text is built by `clarify.py`, never a request to repeat: the likeliest action as a question, else what was heard and the kinds of action of this home) are said once a minute per station: a second miss goes to the brain. The catch-alls (priority < 0) are also skipped while the last line to the
+Reprompts (the catch-alls `asr.*` of tier `reprompt`; their text is built by `clarify.py`, never a request to repeat: the likeliest action as a question, else what was heard and the short question «что сделать?»; no list of what could be done) are said once a minute per station: a second miss goes to the brain. The catch-alls (priority < 0) are also skipped while the last line to the
 station was a question the **brain** asked («Рассказать подробнее?»): «да», «про собак» are the brain's to continue. The mark lasts five minutes
 (`BRAIN_QUESTION_WINDOW_S`: the brain's text is ready long before it is spoken; lines the hook or the quasar layer answer never reach
 `note_reply`, so only a clock bounds it) or until the next line of any kind replaces it. The adapter tells the router which

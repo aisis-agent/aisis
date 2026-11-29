@@ -25,7 +25,7 @@ from typing import NamedTuple
 FRAME_MS = 20
 DECIDE_AFTER_MS = 600          # the burst is over by then (the station's 2.3 s arrive within ~0.4 s); the decision needs live audio behind it
 MIN_HISTORY_MS = 1500          # a lead shorter than any real history is a stream that is simply live
-MAX_HISTORY_MS = 2450          # a longer lead has live speech in the burst (a late socket, a catch-up) or is a fast sender: the longest history measured is 2.43 s (2.41 s since the cut went live): a lead of +0.1 s over the mean already puts 6% of short-pause splices at risk (bench_wake_window.py gate)
+MAX_HISTORY_MS = 2500          # a longer lead has live speech in the burst (a late socket, a catch-up) or is a fast sender. 2450 until 2026-11-29: the journal then held 34 activation streams of 242 (one evening included) whose measured lead was 2451-2470 ms and whose whole-session lead was 2.42-2.49 s — a slightly larger station buffer, not a late socket — and every one of them lost the name cut (UB-293: «Алиса, стоп» read as «Кондиционер 1 со 100.»). The one late socket of the same journal (2026-11-20, ticket 156) measured 3.48 s and stays out; the splice risk of the extra 50 ms is the +150 ms row of bench_wake_window.py gate (10.6 % loss against a synthetic grid whose real counterpart has never been observed).
 LOOKAHEAD_MS = 100             # frame levels are computed this far past the history's end
 PEAK_BEFORE_MS = 1000          # the name's loudest frame lies this far before the end of the history …
 PEAK_UNTIL_MS = 330            # … and no later than this (the request's first word may be louder and starts 0.22 s before the end)

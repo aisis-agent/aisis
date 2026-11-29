@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from pathlib import Path
 from unittest import mock
 
@@ -402,6 +403,19 @@ class RoomTests(TvCase):
         self.ha.players = mock.Mock(side_effect=AssertionError("a disabled pause must not read Home Assistant"))
         self.tv.activation()
         self.assertEqual(self.ha.calls, [])
+
+    def test_the_dry_run_switch_makes_a_session_open_log_dry_run_and_pause_nothing(self):
+        """Ticket #163: AISIS_TVPAUSE_DRY_RUN=1 (a replay or a benchmark against a gateway with the pause wired in) never touches a playing player."""
+        self.home()
+        with unittest.mock.patch.dict(os.environ, {"AISIS_TVPAUSE_DRY_RUN": "1"}):
+            tv = TvPause(ha=self.ha, settings=lambda: self.cfg, state_file=Path(self.tmp.name) / "dry.json", clock=self.clock, sleep=self.sleeps.append)
+        self.assertTrue(tv.dry_run)
+        with self.assertLogs("aisis.tvpause", level="INFO") as logs:
+            tv.activation(STATION)
+        self.assertEqual(self.ha.calls, [])
+        self.assertEqual(self.ha.state_of(STUDIO_TV), "playing")
+        self.assertTrue(any("dry-run" in line for line in logs.output))
+        self.assertEqual(tv.status()["paused"], {})
 
     def test_dry_run_reads_but_never_calls(self):
         self.tv.dry_run = True

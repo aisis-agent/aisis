@@ -37,6 +37,7 @@ import tempfile
 import threading
 import time
 import types
+import unicodedata
 from collections import defaultdict
 from pathlib import Path
 
@@ -259,6 +260,26 @@ def publish_pair(results: Path, rows_text: str, report: Path, report_text: str) 
     os.replace(staged[1], report)
 
 
+def dsp_in_effect() -> dict:
+    """The dashboard's stored level front-end overrides: what `lift` applies to every clip of a run (dsp_settings.overrides)."""
+    import dsp_settings
+    return dsp_settings.overrides()
+
+
+def refuse_changed_dsp(sidecar: Path, used: dict, resumed: bool) -> None:
+    """A resumed run keeps the preprocessing of its first clips: the settings recorded beside the results must be the ones in effect now.
+    The first run records them; a resumed run after a change is refused, naming each changed setting."""
+    if resumed and sidecar.exists():
+        recorded = json.loads(sidecar.read_text(encoding="utf-8"))
+        changed = sorted(key for key in set(recorded) | set(used) if recorded.get(key) != used.get(key))
+        if changed:
+            raise SystemExit("refusing to resume: the DSP settings changed since the first clips of this run (" +
+                             ", ".join(f"{key}: {recorded.get(key, 'default')} -> {used.get(key, 'default')}" for key in changed) +
+                             f"); restore them or start a new run (delete {sidecar.name} and the results)")
+        return
+    write_private(sidecar, json.dumps(used, sort_keys=True))
+
+
 def run(corpus_dir: Path, uri: str, giga_python: Path | str, limit: int | None, pause: float) -> int:
     results = corpus_dir / "results.jsonl"
     # The lock spans reading the manifest and done-set and every append, so a concurrent run waits and then sees these clips as done instead of
@@ -273,6 +294,7 @@ def run(corpus_dir: Path, uri: str, giga_python: Path | str, limit: int | None, 
         if not todo:
             print(f"done: nothing to run, {len(done)} in {results}")
             return 0
+        refuse_changed_dsp(corpus_dir / "results.dsp.json", dsp_in_effect(), bool(done))
         extras = recognizer_extras()
         giga = Giga(giga_python)
         started = time.monotonic()
@@ -492,7 +514,8 @@ def run_real(db: Path, archive: Path, uri: str, giga_python: Path | str, out: Pa
 
 def cell_text(value) -> str:
     """One table cell: a pipe or a line break in a transcript or an owner correction must not split the row or the column."""
-    return " ".join(str(value).split()).replace("\\", "\\\\").replace("|", "\\|")
+    text = "".join(char for char in " ".join(str(value).split()) if unicodedata.category(char) != "Cc")   # an escape sequence in a stored transcript (the spotter upload header) would rewrite the terminal
+    return text.replace("\\", "\\\\").replace("|", "\\|")
 
 
 def render_real(rows: list[dict]) -> str:

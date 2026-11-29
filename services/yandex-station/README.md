@@ -255,6 +255,11 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   back-test) and `tier_c` (the voice archive, aggregate numbers only) each have `build`, `run --engine NAME --uri tcp://127.0.0.1:PORT` and
   `score`; `latency.py serve|measure` plays clips in real time into an isolated gateway instance (the end of speech is found through the
   gateway's own quiet-frame VAD boost; a clip with no speech has no latency). Every command writes owner-only files. Tests:
+  **Replaying stored audio** (ticket #163): never through the live gateway (port 31121): every session open there pauses the playing TV of the
+  station's room and writes real history, the clip feed and activation statistics. `latency.py serve` and `measure` default to the isolated
+  port 31221 (a gateway with no TV pause, no archive and every file under a throw-away folder) and abort on the live port, a non-loopback host
+  or `AISIS_STT_PORT`'s value unless `--allow-production` is given. A test or script that does wire the TV pause into a gateway sets
+  `AISIS_TVPAUSE_DRY_RUN=1`: it reads the players and logs `dry-run`, and calls no service.
   `python3 -m unittest asr_eval.test_asr_eval_tier_a asr_eval.test_asr_eval_tier_b asr_eval.test_asr_eval_tier_c asr_eval.test_asr_eval_batch asr_eval.test_asr_eval_latency` in `code/`.
   Tier B's acceptance bar is relative (owner decision, ticket #59): over the clips production routes well from the exact text, a candidate
   must not be worse than the current recogniser and must be measurably better (more clips only it gets right, two-sided exact sign test
@@ -301,13 +306,14 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
 - **Recognizer health**: a port or Describe answer proves nothing about Wyoming (2026-11-17: temp WAV writes hit the `/tmp`
   tmpfs user quota, every transcription returned an invalid header, Describe stayed green). The STT gateway's
   `/healthz/asr` transcribes half a second of silence for real with the live language and profile. 503 + error class means the
-  recognizer answered wrongly (hung up, empty or malformed header, error event, no transcript); no verdict: 504 (timeout,
-  refused or unreachable address: slow, contended, starting or gone, which a restart does not fix and which systemd
-  already handles), 202 (live utterances hold a slot), 501 (no usable recognizer address). `aisis-failover` probes it in
-  the background about once a minute (`asr` component) and restarts `wyoming-whisper.service` after two 503s, at most once per 10 minutes (a restart cannot fix a full
-  disk, then the incident alert is what counts); a probe
-  without a verdict (also a dead or older gateway) neither counts nor clears a failure (the `stt` component watches the
-  gateway). Known gap: a recognizer that merely hangs is not restarted by this probe.
+  recognizer answered wrongly (hung up, empty or malformed header, error event, no transcript); 504 means it did not answer (timeout,
+  refused or unreachable address: dead, hung or starting); nothing answering at all (the gateway itself is down or hung) is a failure too.
+  No verdict: 202 (live utterances hold a slot), 404 (a gateway older than the route), 501 (no usable recognizer address). `aisis-failover`
+  probes it in the background about once a minute (`asr` component, ticket #162): two failed probes in a row open an incident with one alert,
+  and for 503 and 504 restart `wyoming-whisper.service` (at most once per 10 minutes: a restart cannot fix a full disk, then the incident alert
+  is what counts); a dead gateway is an alert only (the `stt` component restarts the gateway, and Wyoming is shared with Home Assistant). A
+  crash loop (3 failures among the last 6 probes, with 200s between them) alerts too, without a restart, and closes after a clean window. A
+  probe without a verdict neither counts nor clears a failure.
   The recognizer's temp audio lives in `~/.cache/aisis-asr-tmp` (`wyoming-whisper.service.d/20-disk-tmpdir.conf`:
   `CacheDirectory=` + `TMPDIR`, swept at every start), not on the quota-limited `/tmp`.
 - **Activation word**: the name that woke the station (`wake_word.py`, names = the grammar's `lexicon.wake`) is never request
@@ -319,9 +325,13 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   and hands the Endpoint (VAD, recognizer) only what follows it. The cut audio becomes a clip with `status='activation'`,
   `reason='wake_window'` and no transcript (it was never recognised); the stream's final, if nothing else is said, is the
   empty one with `rejected: wake_word`. The end of the history is only known while the burst holds nothing but the history: a
-  lead of more than 2.45 s ahead of the clock (the longest history measured is 2.43 s) has live speech inside it (the station
+  lead of more than 2.5 s ahead of the clock has live speech inside it (the station
   opened its socket late, ticket 156: 3.65 s arrived within 0.18 s and the window sat on the request's first word), so such a
-  stream is never cut (`skipped=burst`). When the name cannot be told from the request (no pause behind it, speech running
+  stream is never cut (`skipped=burst`). The ceiling was 2.45 s (the longest history then measured, 2.43 s) until 2026-11-29, when the
+  journal held 34 activation streams of 242 with a measured lead of 2451-2470 ms and a whole-session lead of 2.42-2.49 s — a slightly
+  larger station buffer, not a late socket — whose name stayed in the audio (UB-293: «Алиса, стоп» read as «Кондиционер 1 со 100.»,
+  «Слава!», «Полиция, стоп!» in one evening); the one late socket of the same journal measured 3.48 s and stays out. When the
+  name cannot be told from the request (no pause behind it, speech running
   through the whole window, a quiet history, a
   stream that ends before the decision) nothing is cut and the text-level strip
   below is the fallback (`stt_wake_window skipped=<reason>` in the gateway log, followed by the numbers the decision saw: the
@@ -330,7 +340,7 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   A name the window left in the audio is still taken by its place (ticket 274, owner clip tg#31613: «Алиса» posted apart from the
   request, Whisper wrote «Редактор субтитров»): the speaker pauses behind the name for longer than the Endpoint's 800 ms (1.2-1.8 s
   in the stored sessions), so the VAD makes the name an utterance of its own. Everything inside the history is older than the
-  spotter trigger, so an utterance of a stream with a measured history (1.5-2.45 s) that the window did not cut, with at most 600 ms of
+  spotter trigger, so an utterance of a stream with a measured history (1.5-2.5 s) that the window did not cut, with at most 600 ms of
   speech and whose last voiced frame lies 60-700 ms in front of the history's end (24 real names: 92-612 ms) is the name
   (`wake_window.name_by_position`): archived `status='activation'`, `reason='wake_position'`, never recognised, never a post,
   and its length and audio go to the request that follows as a cut name's do (journal line `stt_wake_position`). Nothing is taken
@@ -372,13 +382,13 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   it is an entry of the prompt's LISTS (the label «Комнаты» / «Устройства» / «Исполнители», or one room, device or artist), there are at
   least two pieces, and a label is among them or there are at least three. The example commands and the climate sentence of the prompt are
   not entries (the recogniser may have heard them, and the on-device spotter transcribes «включи свет» word for word); «кухня, студия» (two
-  rooms) stays a request. The prompt is read from the wyoming-whisper unit's env file (`AISIS_WHISPER_PROMPT_ENV`, default
-  `~/.config/aisis/whisper-prompt.env`, re-read when it changes) plus the `context` prompt sent to an stt-cli recogniser. The audio level is not
+  rooms) stays a request; an item with a full stop («Dr. Dre», «лампа 2.0») is one entry, so «Dr. Dre, Eminem.» is two items and stays a request. The prompt is read from the wyoming-whisper unit's env file (`AISIS_WHISPER_PROMPT_ENV`, default
+  `$AISIS_CONFIG_DIR/whisper-prompt.env`, i.e. `~/.config/aisis/whisper-prompt.env`, re-read when it changes; each change logs one `stt_prompt_env state=` line: `ok`, `missing`, `unreadable`, `no_variable` or `unsupported_format` for an unquoted, single-quoted or trailing-text assignment) plus the `context` prompt sent to an stt-cli recogniser. The audio level is not
   used: the stored noise clip and the owner's real verdicts have the same rms and contrast.
   `AISIS_STT_HINT_ECHO` (in `~/.config/aisis/runtime.env`) picks the mode: `shadow` (the default) only logs
   `stt_hint_echo_shadow would_drop heard=...` and drops nothing; `1` / `enforce` drops it (clip `status='blacklist'`, reason `hint_echo`, the
   cut is dropped like a caption and the session keeps listening); `0` switches it off. Count a shadow period with
-  `journalctl --user -u aisis-station-stt | grep stt_hint_echo_shadow` and compare each line with the owner's clip verdicts before enforcing.
+  `journalctl --user -u aisis-station-stt | grep stt_hint_echo_shadow` and compare each line with the owner's clip verdicts (`clip_truth`) before enforcing: `enforce` is switched on only after that comparison. An enforced echo ends the turn with an empty final (no `rejected`, so no reprompt) when it arrives on finish, during recognition or on the idle flush, too.
   Python-only: restart `aisis-station-stt`.
 - **Proactive clarification** (`code/clarify.py`, ticket #307; owner tg#31635, tg#31640 and tg#32074: «Никаких «повтори». Она должна найти возможные логичные и ожидаемые действия»): the speaker never says a bare «Повтори?».
   A phrase that the grammar, the quasar layer and the skills did not read gets ONE short question about the likeliest action of this home («Поставить телевизор на паузу?», at most two options with «или»,
@@ -391,6 +401,12 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   `AISIS_CLARIFY=on|off` (default `on`; `off` keeps only that line). The Home Assistant access is the one seam `clarify.Home` (`HaHome` over the adapter's confirmed Home Assistant calls). The trace line carries
   `correction.options` (phrase, score, source) and `asked: clarify`. The persona in `runtime.env` must not forbid guesses: `user_prompt.CAPABILITIES` tells the brain to answer «Непонятно.» and
   `reply_guard.is_unheard` turns that and any bare «Повтори?» into the clarifier's answer. Python-only: restart `aisis-station-adapter`.
+  **A name said exactly runs, a name said nearly asks, a name of the home is never music** (ticket UB-294; 2026-11-28 «Включи студию.» played the library track «Студию» while the home has a light of that
+  name, 2026-11-29 «Выключи ультралампу.» was refused as an unknown device). A light whose catalog name the words give EXACTLY (`clarify.name_keys`: together, apart, with a hyphen, in any case or ending,
+  «лампочка» for «лампа»; the on/off verb at either end; no other word, no negation, no question mark) is switched by one standard service call and the state read back is said; two lights of one name ask,
+  an unavailable light is said to be unavailable (`«Студия сейчас недоступна.»`), and a name that is only near (a voiced consonant, one edit) is still asked about before anything runs. `POST /music/play`
+  with no kind said (`песню`, `группу`) answers `no_match` (the quasar layer then hands the utterance on) for a room, a device kind, a catalog entity name under any spelling or a two-word statement about
+  the speaker («я работаю»): a library title of that name is not a request for music. «Поставь лайк» is answered by the pre-phase intent `refuse.like`. «Хватит» stays the media stop of the quasar layer.
 - **Extra dictionary** (`code/extra_dict.py`, data `code/extra_dict_ru.json`, ticket #268; the runtime layer built from the home's own entity
   names, #269, is the last paragraph of this item): Whisper writes the wake word «Алиса» as another name («Олеса, включи свет.», clip 20261120T235150-330d2a). `wake_word.py` knows the
   grammar's `lexicon.wake` list and one sound rule (within two edits of «алиса», containing «ис», whole segment only), so «Олеса» (no «ис»),
@@ -487,8 +503,14 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   Commands the speaker recognises on the device itself (its commands spotter: «включи свет», «громче», «пауза») arrive
   as text only, so the STT gateway never hears them. Quasar forwards the spotter-log recording the station uploads
   next to each of them to the gateway (`POST /spotter-clip`, `spotter_clips.py`), which archives it as a clip with
-  `trigger='spotter'` (the transcript is the commands spotter's, not Whisper's) linked to the text dialog nearest in
-  time (one of the same station first); the feed posts it like any other utterance, captioned «распознано споттером команд».
+  `trigger='spotter'` (the transcript is the commands spotter's, not Whisper's) linked to the text dialog that asked the same words, one recording to
+  one dialog in the order they happened (the younger recordings of the same command take part in the matching before they are linked, and a station's
+  own dialogs are matched first); the feed posts it like any other utterance, captioned «распознано споттером команд».
+  A clip the gateway cut links to the voice dialog that was running when it was cut (the latest dialog that started at or before the clip and
+  had not ended; else the nearest one starting up to 5 s after it; else one that ended within the last 15 s). A websocket recycle seconds after a request opens an empty dialog of its own and
+  must not take the request's clip: the post would read «ответ не найден (диалог webSocketClose)» for an answered question. A dialog with no
+  «ended» line is taken to last until the next dialog of its station starts; while it competes with another dialog for a clip, the clip (and its
+  post) waits for the «ended» line for up to 5 minutes, then the dialog is taken to have never ended.
 - **How an utterance was processed (diagnostics, session links)**: the adapter writes one record per call it answers into
   `utterance_traces` of `dialogs.sqlite3` (`utterance_trace.py`; the quasar hook's `/intent/decide` call is `via: hook`,
   the adapter's text request `via: turn`): layer (grammar / skill / calc / jev / brain / error / none; shown as «встроенный обработчик» for `skill`), the grammar's decision with
@@ -513,6 +535,9 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   intent or the brain decided. The post and the session page say that in plain Russian and name who answered when the data
   shows it (the adapter's own `turn` record, else the quasar fast intent of the dialog, else the brain turn);
   a phrase with no adapter record at all says why as far as the dialog tells (`trace_view.untraced_reason`).
+  A post's result («✅ выполнено», «🔧 HA …») covers only its own phrase: the window ends at the next phrase of the dialog, also one that is not yet linked to it
+  (`clipfeed.window_end`; a clip is linked 30 s after it was cut, a post goes out after 35 s), so an action of the next phrase is never read as the earlier phrase's
+  (the 2026-11-28 «Пальцы.» post that «turned the lamp on» was the next phrase's «Включи свет в студии.»).
 - **Which quasar log lines are failures**: `dialogstore.is_failure`. A WARN/ERROR line that falls into an open dialog used to
   be that dialog's error. A normal WebSocket close is not (the speaker ends a connection after every exchange and every wake
   word, the deploy smoke checks end theirs): `UniProxy WebSocket closed`, `… (normal): code=…`; `… abnormally: code=…` and every
@@ -646,7 +671,9 @@ percentages are the share of probability mass among the listed readings, never a
 never read aloud.
 
 - **Off by default.** With `AISIS_HYP_ENABLED` unset nothing changes: no worker, no client session, no extra call, the same final.
-- **Same audio.** The recogniser gets the very PCM that goes to Whisper (the level-lifted copy), started at the same moment.
+- **Same audio.** The recogniser gets the very PCM that goes to Whisper (the level-lifted copy), decimated to its 16 kHz — the live
+  streams are 48 kHz (`stt_init rate=48000`) and until 2026-11-29 the worker's 16 kHz-only check silently skipped every live
+  utterance, so all stored `clip_hypotheses` rows were spotter uploads (UB-293) — started at the same moment.
 - **When the final waits.** Only a phrase of at most 8 words holding a word of a confusable set («включи», «выключи», «громче», …)
   waits for the opinion, at most `AISIS_HYP_WAIT_MS` beyond Whisper. Everything else sends the final at once; its opinion is
   recorded when it arrives. The Wyoming transcript itself is never changed.
@@ -836,6 +863,49 @@ production route against the gate (held-out ratchet, emergency safety set, 90 % 
 (`review`, PR with `Refs #107`, `gh ship <PR> --task '#107'`); with a red gate it runs `review brainstorm` and lands nothing; a blocked gate is never bypassed. Hatch requests are put in front of the owner in the
 morning through the harness. `python3 -m intent_grammar nightly run --dry-run` changes nothing outside the day's private working directory. Jev labelling is **opt-in** (`AISIS_NIGHTLY_ARGS=--jev` and `VERCEL_JEV_KEY`
 in `~/.config/aisis/intent-nightly.env`): it sends private utterances to Vercel, so the unit does not enable it. Details: `code/intent_grammar/README.md`, «Nightly loop».
+
+## Fast tier: a Cerebras call for banter and recognition noise
+
+Off by default (`code/fast_tier.py`, design in `docs/research/fast-llm-routing.md`, measurements in `docs/research/fast-llm-bench-2026-11.md` and
+`docs/research/speaker-latency-2026-11-29.md`). A turn that the grammar, arithmetic, the skills and Jev left unanswered waits ~1.7 s for the
+strong brain (Claude). One Cerebras chat completion (`qwen-3.8-27b`, reasoning off, ~0.25 s warm) reads the phrase as **banter** (its own
+one-line reply, checked by code), **garbled** (recognition noise: the clarifier answers at once, instead of a brain call that would say «Повтори?»),
+**command** (a request to operate a device or the player that no deterministic layer recognised, with a command word in it: the brain has no
+tools, so the clarifier answers at once, as it does after the brain gave up) or **escalate** (a fact, advice, an action mixed with a question,
+any doubt: the strong brain answers as without this tier).
+
+| Setting (adapter environment) | Default | Meaning |
+|---|---|---|
+| `AISIS_FAST_TIER` | `off` | `off`: nothing. `shadow`: decide **concurrently** with the brain call, log, never change or delay a reply. `on`: act for the classes of `AISIS_FAST_ACT`; with none named it is `shadow`. |
+| `CEREBRAS_KEY` | unset | Provider key (also `CEREBRAS_API_KEY`). Without it the tier is not used whatever the mode says. Never logged. Kept in `~/.config/aisis/fast-tier.env` (`0600`, drop-in `systemd/aisis-station-adapter.service.d/fast-tier.conf`). |
+| `AISIS_FAST_ACT` | none | Comma list of the classes that may act in `on`: `garbled` and `command` (the clarifier's line, once a minute per station, like Jev's), `banter` (the validated model reply). None of them acts within 2 minutes of a strong-brain answer to the same station or as a short answer to a brain question; such a turn does not wait for the model. |
+| `AISIS_FAST_MODEL`, `AISIS_FAST_EFFORT`, `AISIS_FAST_URL`, `AISIS_FAST_TIMEOUT` | `qwen-3.8-27b`, `none` (`low` for gpt-oss), Cerebras, 0.8 s | Model, reasoning effort, endpoint, per-call budget (can only be lowered). |
+| `AISIS_FAST_SHADOW_DB` | `~/.local/state/aisis/fast-shadow.sqlite3` | Private file: the phrase, the model's candidate and the strong brain's reply per decision, for the owner to label. Never the dialog store, the brain history or the dashboard. |
+| `AISIS_ASR_CORRECT_PROVIDER` | `claude` | `cerebras`: the post-ASR corrector (`asr_correct.py`) uses the same key and `AISIS_FAST_MODEL` instead of Claude Haiku (~0.26 s p50 against ~1.0 s; back-test in the latency document). **Side effect:** the corrector's connection then serves the fast model, so the /laya Haiku tier (`AISIS_LAYA_FALLBACK=haiku`) reports `missing_config:asr_correct_provider_is_cerebras` and stays off. |
+
+Safety is layered and fails closed: an emergency phrase never reaches the model; a phrase with a fact, advice or action word never gets a fast
+reply, whatever the model says (`fast_tier.denied`); the reply must be short, without digits, Latin script or a claim of an action
+(`fast_tier.validate_reply`); an HTTP error, a timeout, a malformed answer or an open breaker (3 failures, 60 s) is an `escalate`. The
+phrase and the key never reach a log line (`fast_tier ... turn=<10-hex hash>`). `/healthz` `fast` shows the mode, `acting`, the classes, the
+model, the breaker and the counters; the trace of a turn carries `fast {mode, kind, reason, ms, acted}`.
+
+Privacy: only the final transcript of a turn that is about to go to the brain anyway is sent to Cerebras (no audio, no station or speaker identity,
+no history); the same text already goes to Anthropic. Phrases and candidates are kept only in `fast-shadow.sqlite3` on the host (directory `0700`, file `0600`).
+With `AISIS_ASR_CORRECT_PROVIDER=cerebras` the corrector's call also carries the home's device and room catalog and every phrase it corrects, grammar-handled ones included.
+
+Rollout: `off` → `shadow` → `on` with `AISIS_FAST_ACT=garbled,command` → add `banter`. Promote a class only when `fast-shadow.sqlite3` shows no
+wrong decision for it over real traffic. Columns: `mode` (`shadow`/`on`), `acted` (1: the fast tier spoke, the brain was not asked), `gated` (1: the code would not let the tier act on this
+turn: a follow-up within 2 minutes of a brain answer or a short answer to a brain question; such a row says nothing about the model), `brain_reply`
+and `brain_unheard` (NULL when the brain never answered: the fast tier acted, the brain failed, the turn was cancelled or 120 s passed; `1` when it
+gave up). For `garbled` and `command` read the rows of that `kind` that the brain answered and the tier could have acted on:
+`brain_reply IS NOT NULL AND brain_unheard = 0 AND COALESCE(acted, 0) = 0 AND COALESCE(gated, 0) = 0`; those are the turns where the fast tier
+would have been wrong (a clarifier-cooldown suppression is not marked and counts as one). Rows written before `acted`/`mode`/`gated` existed get
+them added as NULL: the query above keeps them (they were never gated, but may include follow-ups). Directory `0700` and file `0600` are applied
+to an existing directory and file too, once per process.
+Rollback: `AISIS_FAST_TIER=off`, restart `aisis-station-adapter`.
+
+Separately of the tier, `/v1/audio/speech` keeps the last 64 encoded lines of at most 200 characters in memory, so a repeated fixed reply
+skips the synthesis (the first synthesis of a line is unchanged).
 
 ### Claude cache and usage integration
 

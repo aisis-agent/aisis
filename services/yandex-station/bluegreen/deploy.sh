@@ -303,7 +303,7 @@ cmd_adopt() {
 unit_companion_candidates() {
   case $1 in
     adapter) echo "announcement_cache.py hypothesis_store.py laya_route.py laya_quality.py classifier_journal.py asr_correct.py ha_client.py ha_call.py ha_ws.py ha_verify.py" ;;
-    stt) echo "second_opinion.py spotter_clips.py voiceclips.py" ;;
+    stt) echo "second_opinion.py spotter_clips.py voiceclips.py dsp_settings.py extra_dict.py hint_echo.py speech_frontend.py stt_tuning.py tone_guard.py voice_vocab.py wake_window.py wake_word.py" ;;
   esac
 }
 
