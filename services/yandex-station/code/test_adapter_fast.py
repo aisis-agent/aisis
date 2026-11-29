@@ -13,7 +13,7 @@ from adapter import Adapter
 
 GARBLED_PHRASE = "ляля тополя ляля ляля ляля"
 GARBLED_LINE = f"Прозвучало «{GARBLED_PHRASE}», но что сделать, не ясно."
-BANTER_PHRASE = "как тебе дела"
+BANTER_PHRASE = "ты мне нравишься"
 KEY = "csk-test-only-secret"
 
 
@@ -162,7 +162,7 @@ class AdapterFastTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(token):
                 adapter = await self.adapter(act="garbled,command,banter", post=Scripted([token]))
                 adapter.fast_strong_at["st1"] = time.monotonic() - 30
-                phrase = "ну а дальше" if token == "COMMAND" else GARBLED_PHRASE
+                phrase = "ставьте гирлянды на паузу" if token == "COMMAND" else GARBLED_PHRASE
                 self.assertEqual(await self.spoken(adapter, phrase), "ответ мозга")
                 adapter.turn.assert_awaited_once()
                 adapter.fast_strong_at["st1"] = time.monotonic() - fast_tier.STICKY_S - 1
