@@ -846,8 +846,12 @@ reply, whatever the model says (`fast_tier.denied`); the reply must be short, wi
 phrase and the key never reach a log line (`fast_tier ... turn=<10-hex hash>`). `/healthz` `fast` shows the mode, `acting`, the classes, the
 model, the breaker and the counters; the trace of a turn carries `fast {mode, kind, reason, ms, acted}`.
 
-Rollout: `off` → `shadow` → `on` with `AISIS_FAST_ACT=garbled` → add `banter`. Promote a class only when `fast-shadow.sqlite3` shows no
-wrong decision for it over real traffic (for `garbled`: rows with `kind = 'garbled'` whose `brain_unheard` is 0 are the candidates to read).
+Privacy: only the final transcript of a turn that is about to go to the brain anyway is sent to Cerebras (no audio, no station or speaker identity,
+no history); the same text already goes to Anthropic. Phrases and candidates are kept only in `fast-shadow.sqlite3` on the host.
+
+Rollout: `off` → `shadow` → `on` with `AISIS_FAST_ACT=garbled,command` → add `banter`. Promote a class only when `fast-shadow.sqlite3` shows no
+wrong decision for it over real traffic (for `garbled` and `command`: rows of that `kind` whose `brain_unheard` is 0 are the ones to read, the brain
+answered them).
 Rollback: `AISIS_FAST_TIER=off`, restart `aisis-station-adapter`.
 
 Separately of the tier, `/v1/audio/speech` keeps the last 64 encoded lines of at most 200 characters in memory, so a repeated fixed reply

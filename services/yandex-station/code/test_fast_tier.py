@@ -53,7 +53,7 @@ class DecideTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_phrase_with_a_fact_action_or_advice_word_never_gets_a_fast_reply_whatever_the_model_says(self):
         for phrase in ("что такое фабула", "включи свет на кухне", "как приготовить борщ", "посоветуй фильм", "кто такой Дуров",
-                       "расскажи про космос", "у меня 5 кошек", "сколько будет два плюс два"):
+                       "расскажи про космос", "у меня 5 кошек", "сколько будет два плюс два", "как дела у Дурова"):
             with self.subTest(phrase):
                 decision = await tier(Scripted(reply("Конечно, сейчас всё будет."))).decide(phrase)
                 self.assertEqual((decision.kind, decision.reason), ("escalate", "deny"))

@@ -66,7 +66,7 @@ _DENY_PREFIXES = (
     "открой", "закро", "сдела", "покаж",
 )
 _DENY_PHRASES = ("расскажи про", "расскажи о ")
-_BANTER_HOW = re.compile(r"^(?:как(?: тебе| у тебя| твои)? дела|как ты|как тебя зовут|как настроение|как жизнь|как поживаешь|как сам|как оно)\b")
+_BANTER_HOW = re.compile(r"(?:(?:привет|здравствуй|ну|эй) )?(?:как(?: тебе| у тебя| твои)? дела|как ты|как тебя зовут|как настроение|как жизнь|как поживаешь|как сам|как оно)(?: сегодня| вообще| у тебя)?")
 _TOKEN = re.compile(r"[0-9a-zа-я]+")
 # A reply that claims to have done or to do something: the speaker's only actor is the deterministic layer (spec 140).
 _ACTION_CLAIM = re.compile(
@@ -101,7 +101,7 @@ def denied(text: str) -> bool:
     lowered = text.lower().replace("ё", "е")
     if any(ch.isdigit() for ch in lowered):
         return True
-    if _BANTER_HOW.match(lowered.strip(" ,.!?")):
+    if _BANTER_HOW.fullmatch(" ".join(words(text))):   # the whole phrase: «как дела у Дурова» is a question about somebody
         return False
     return any(token == "как" or token.startswith(_DENY_PREFIXES) for token in words(text)) or any(phrase in lowered for phrase in _DENY_PHRASES)
 
