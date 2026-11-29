@@ -132,6 +132,23 @@ intents:
       - "please subscribe ..."
     negatives: ["включи субтитры", "выключи субтитры на телевизоре"]
     examples: ["Продолжение следует...", "Субтитры сделал DimaTorzok", "Редактор субтитров А.Семкин", "Спасибо за просмотр!", "Подписывайтесь на канал", "Субтитры подогнал Taurus", "Спасибо за субтитры"]
+  # Whisper's caption after a verb it caught in the noise («Включи.  Редактор субтитров А.Семкин Корректор А.Егорова»): unaddressed.caption lets a phrase with
+  # a command verb through on purpose («включи субтитры»), so the quasar music path read the rest as a title and played it (2026-11-13 21:00, «Включаю
+  # Редактор субтитров, Елена Серова»). Only the caption's own words drop it: nobody asks to switch on «редактор субтитров» or «продолжение следует».
+  - id: unaddressed.caption_after_verb
+    tier: drop
+    phase: pre
+    priority: 99
+    labels: [HALLUCINATION, no_enumeration]
+    guards: [not_question]
+    patterns:
+      - "{cmd_verbs} продолжение следует ..."
+      - "{cmd_verbs} (редактор|корректор|переводчик) субтитр* ..."
+      - "{cmd_verbs} субтитр* (создавал|создал|делал|сделал|подогнал|подогнала|перевел|переводил) ..."
+      - "{cmd_verbs} (спасибо|благодарю) за (просмотр|внимание|внимательность|подписку) ..."
+      - "{cmd_verbs} (подписывайтесь|подписывайся|подпишись) ..."
+    negatives: ["включи субтитры", "включи редактор", "выключи субтитры на телевизоре"]
+    examples: ["Включи.  Редактор субтитров А.Семкин Корректор А.Егорова", "Поставь. Субтитры создавал DimaTorzok", "Включи. Продолжение следует...", "Включи. Спасибо за просмотр!"]
   - id: unaddressed.filler
     tier: drop
     phase: pre

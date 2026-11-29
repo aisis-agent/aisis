@@ -200,6 +200,20 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(text=text):
                 self.assertNotEqual((await r.route("quasar", text, phase="pre", via_quasar=True)).text, "Лайки я пока не умею.")
 
+    async def test_a_caption_after_a_cut_off_verb_is_dropped_before_the_quasar_layer_can_play_it(self):
+        """2026-11-13 21:00: «Включи.  Редактор субтитров А.Семкин Корректор А.Егорова», the caption Whisper makes of noise after a verb it caught, was
+        played by the quasar music path as a track («Включаю Редактор субтитров, Елена Серова»). `unaddressed.caption` lets a phrase with a command
+        verb through on purpose («включи субтитры»); the caption words themselves are what drops it."""
+        r = router()
+        for text in ("Включи.  Редактор субтитров А.Семкин Корректор А.Егорова", "Поставь. Субтитры создавал DimaTorzok", "Включи. Продолжение следует...",
+                     "Включи. Спасибо за просмотр!", "Включи. Подписывайтесь на канал"):
+            with self.subTest(text=text):
+                hook = await r.route("quasar", text, phase="pre", via_quasar=True)
+                self.assertEqual(hook.kind, "silent")
+        for text in ("включи субтитры", "включи редактор", "выключи субтитры на телевизоре"):
+            with self.subTest(text=text):
+                self.assertNotEqual((await r.route("quasar", text, phase="pre", via_quasar=True)).intent, "unaddressed.caption_after_verb")
+
     async def test_the_stop_word_is_the_media_stop_of_the_quasar_layer_and_the_noise_it_became_is_only_asked_about(self):
         """The owner's «Хватит» (2026-11-28 20:13) was heard as «Пальцы.»; heard right it is the stop word: the grammar reads it as the media stop
         (a key the quasar layer runs, no device action), while what it became is a catch-all question and never an action."""
