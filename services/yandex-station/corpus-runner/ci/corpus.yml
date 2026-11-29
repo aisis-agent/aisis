@@ -1,0 +1,52 @@
+# Install as .github/workflows/corpus.yml in the PRIVATE repository that holds the corpus bundle
+# (../README.md, "Execute in GitHub Actions"). It lives there because the job log carries the suite output,
+# which names private fixture rows when a case fails, and because the bundle is too large for an Actions secret.
+# The job needs no secret: it reads its own repository with the job token and the public aisis checkout without one.
+# The reviewed code is not in this file: the manifest names the aisis commit (runner_revision) and the runner refuses to
+# run on any other tree, on a dirty tree, outside this repository/workflow or without GitHub-hosted isolation.
+name: corpus
+# The run's display title repeats the dispatch inputs; the verifier asks GitHub for it and refuses any other run.
+run-name: corpus ${{ inputs.aisis_commit }} ${{ inputs.manifest_sha256 }} ${{ inputs.bundle_sha256 }} ${{ inputs.runner_sha256 }}
+on:
+  workflow_dispatch:
+    inputs:
+      aisis_commit:
+        description: manifest runner_revision.commit (reviewed commit of aisis-agent/aisis)
+        required: true
+        type: string
+      manifest_sha256:
+        required: true
+        type: string
+      bundle_sha256:
+        required: true
+        type: string
+      runner_sha256:
+        description: manifest runner_revision.sha256 (offloaded_corpus.py)
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  corpus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: aisis-agent/aisis
+          ref: ${{ inputs.aisis_commit }}
+          path: aisis
+          persist-credentials: false
+      - name: Run the fixed corpus and dialog suites
+        env:
+          MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+          BUNDLE_SHA256: ${{ inputs.bundle_sha256 }}
+          RUNNER_SHA256: ${{ inputs.runner_sha256 }}
+        run: >-
+          python3 aisis/services/yandex-station/corpus-runner/offloaded_corpus.py run
+          --manifest inputs/manifest.json --bundle inputs/payload.tar.gz
+          --manifest-sha256 "$MANIFEST_SHA256" --bundle-sha256 "$BUNDLE_SHA256"
+          --runner-sha256 "$RUNNER_SHA256"

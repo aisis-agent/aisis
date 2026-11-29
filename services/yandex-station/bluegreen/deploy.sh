@@ -95,8 +95,8 @@ ensure_state() {
   bg init "$img"
 }
 
-# Corpus execution is isolated in native RunPod. Deployment consumes the actual
-# native record and checks the current immutable image/source/mode at each color.
+# Corpus execution is isolated: native RunPod or a GitHub Actions job of the private corpus repository. Deployment
+# consumes the actual execution record (the native ledger, or GitHub's own run re-fetched by the verifier) and checks the current immutable image/source/mode at each color.
 # No missing-evidence or service-failure path falls back to workstation tests.
 corpus_preflight() {
   [[ -n $corpus_receipt ]] || die "give --corpus-receipt FILE or AISIS_CORPUS_RECEIPT"

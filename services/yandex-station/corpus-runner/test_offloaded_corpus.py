@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import pwd
 import subprocess
 import shutil
 import sys
@@ -270,6 +271,373 @@ class NativeEvidenceTests(unittest.TestCase):
                 gate.private_bytes(path)
 
 
+class ActionsEvidenceTests(unittest.TestCase):
+    """A receipt built from a GitHub Actions job: GitHub's own run, job, log and workflow must say it passed, now."""
+
+    MANIFEST_SHA = "a" * 64
+    BUNDLE_SHA = "b" * 64
+
+    def setUp(self):
+        self.manifest = {"execution_kind": "actions-source", "prod_grammar_hook": "on",
+                         "actions": {"repository": "owner/private-ci", "workflow": ".github/workflows/corpus.yml",
+                                     "ref": "refs/heads/main"},
+                         "runner_revision": {"commit": "c" * 40, "tree": "d" * 40,
+                                             "sha256": gate.file_digest(gate.__file__)}}
+        self.github = {"repository": "owner/private-ci", "run_id": 7, "run_attempt": 1, "sha": "f" * 40,
+                       "workflow_ref": "owner/private-ci/.github/workflows/corpus.yml@refs/heads/main",
+                       "ref": "refs/heads/main", "runner_commit": "c" * 40, "runner_tree": "d" * 40}
+        self.record = self.record_for(self.MANIFEST_SHA, self.BUNDLE_SHA)
+
+    def record_for(self, manifest_sha, bundle_sha):
+        self.result = {
+            "schema": "aisis-corpus-result/v1", "execution_kind": "actions-source",
+            "image_executed_remote": False, "manifest_sha256": manifest_sha, "bundle_sha256": bundle_sha,
+            "runner_sha256": self.manifest["runner_revision"]["sha256"], "node_sha256": gate.NODE_SHA,
+            "test_runtime_inputs": gate.TEST_RUNTIME_INPUTS,
+            "python_runtime": {"implementation": "CPython", "version": "3.12.0",
+                               "executable": "/usr/bin/python3.12", "binary_sha256": "9" * 64},
+            "modes": [{"name": name, "grammar_hook": grammar,
+                       "corpus": {"exit_code": 0, "passed": 469, "total": 469},
+                       "dialogs": {"exit_code": 0, "passed": 195, "total": 195}}
+                      for name, grammar in (("stage", "off"), ("prod", "on"))],
+            "github": self.github}
+        record = {
+            "run": {"id": 7, "run_attempt": 1, "repository": "owner/private-ci", "private": True,
+                    "path": ".github/workflows/corpus.yml", "event": "workflow_dispatch",
+                    "status": "completed", "conclusion": "success", "head_sha": "f" * 40,
+                    "head_branch": "main",
+                    "display_title": gate.actions_run_title(self.manifest, manifest_sha, bundle_sha)},
+            "job": {"id": 9, "run_id": 7, "run_attempt": 1, "name": "corpus", "status": "completed",
+                    "conclusion": "success", "head_sha": "f" * 40,
+                    "runner_group_id": 0, "runner_group_name": "GitHub Actions",
+                    "steps": [{"name": "Run corpus", "conclusion": "success"}]},
+            "workflow_sha256": gate.WORKFLOW_SHA256, "runner_commit_tree": "d" * 40}
+        return self.with_log(record, "2026-11-29T01:02:03.4567890Z noise\n2026-11-29T01:02:04.0000000Z "
+                             + gate.MARKER + json.dumps(self.result) + "\n")
+
+    @staticmethod
+    def with_log(record, text):
+        return {**record, "log": text, "log_sha256": gate.digest(text.encode())}
+
+    def receipt_for(self, record, claim_from=None, manifest_sha=None, bundle_sha=None):
+        """The receipt claims what `claim_from` (default: the record itself) says, and hashes `record` as evidence."""
+        claimed, revision = claim_from or record, self.manifest["runner_revision"]
+        data = (gate.canonical(record) + "\n").encode()
+        return ({"schema": gate.RECEIPT_SCHEMA, "manifest_sha256": manifest_sha or self.MANIFEST_SHA,
+                 "bundle_sha256": bundle_sha or self.BUNDLE_SHA,
+                 "actions": {"repository": "owner/private-ci", "run_id": claimed["run"]["id"],
+                             "job_id": claimed["job"]["id"], "head_sha": claimed["run"]["head_sha"],
+                             "workflow_sha256": claimed["workflow_sha256"], "log_sha256": claimed["log_sha256"],
+                             "aisis_commit": revision["commit"], "aisis_tree": revision["tree"],
+                             "evidence_name": gate.EVIDENCE_NAME, "evidence_sha256": gate.digest(data)}}, data)
+
+    def check(self, record=None, manifest=None, claim_from=None, **shas):
+        receipt, data = self.receipt_for(record or self.record, claim_from, **shas)
+        return gate.check_actions(receipt, manifest or self.manifest, data)
+
+    def test_a_successful_declared_run_with_the_exact_result_is_accepted(self):
+        self.assertEqual(self.check()["github"], self.github)
+
+    def test_run_job_workflow_and_dispatch_must_all_match(self):
+        changes = (("run", "conclusion", "failure"), ("run", "event", "push"), ("run", "repository", "owner/other"),
+                   ("run", "path", ".github/workflows/other.yml"), ("run", "head_sha", "1" * 40),
+                   ("run", "head_branch", "attacker"), ("run", "display_title", "corpus " + "1" * 40),
+                   ("job", "conclusion", "failure"), ("job", "name", "other"), ("job", "id", 10),
+                   ("job", "runner_group_id", 1), ("job", "runner_group_name", "Default"),
+                   ("job", "steps", [{"name": "Run corpus", "conclusion": "skipped"}]), ("run", "private", False),
+                   (None, "workflow_sha256", "1" * 64), (None, "log_sha256", "1" * 64),
+                   (None, "runner_commit_tree", "1" * 40))
+        for section, field, value in changes:
+            record = json.loads(json.dumps(self.record))
+            (record[section] if section else record)[field] = value
+            with self.subTest(section=section, field=field), self.assertRaises(ValueError):
+                self.check(record, claim_from=self.record)
+
+    def test_a_receipt_for_another_manifest_bundle_or_revision_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.check(manifest_sha="1" * 64)
+        with self.assertRaises(ValueError):
+            self.check(bundle_sha="1" * 64)
+        receipt, data = self.receipt_for(self.record)
+        for field, value in (("aisis_commit", "1" * 40), ("aisis_tree", "1" * 40), ("head_sha", "1" * 40),
+                             ("workflow_sha256", "1" * 64), ("log_sha256", "1" * 64), ("run_id", 8), ("job_id", 10)):
+            forged = {**receipt, "actions": {**receipt["actions"], field: value}}
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                gate.check_actions(forged, self.manifest, data)
+        extra = {**receipt, "actions": {**receipt["actions"], "extra": 1}}
+        with self.assertRaises(ValueError):
+            gate.check_actions(extra, self.manifest, data)
+        other_tree = {**self.manifest, "runner_revision": {**self.manifest["runner_revision"], "tree": "1" * 40}}
+        with self.assertRaises(ValueError):
+            gate.check_actions(receipt, other_tree, data)
+
+    def test_only_the_reviewed_workflow_file_is_admitted_whatever_the_manifest_or_receipt_say(self):
+        self.assertEqual(gate.file_digest(HERE / "ci" / "corpus.yml"), gate.WORKFLOW_SHA256)
+        printing_only = {**self.record, "workflow_sha256": "1" * 64}
+        with self.assertRaises(ValueError):
+            self.check(printing_only, claim_from=printing_only)
+
+    def test_the_runner_commit_must_have_the_reviewed_tree_on_github(self):
+        other_commit = {**self.record, "runner_commit_tree": "1" * 40}
+        with self.assertRaises(ValueError):
+            self.check(other_commit, claim_from=other_commit)
+
+    def test_the_printed_identity_must_be_this_run_and_the_reviewed_revision(self):
+        for field, value in (("run_id", 8), ("repository", "owner/other"), ("runner_tree", "1" * 40),
+                             ("runner_commit", "1" * 40), ("sha", "1" * 40), ("workflow_ref", "x/y/z@main"),
+                             ("ref", "refs/heads/other")):
+            result = {**self.result, "github": {**self.github, field: value}}
+            record = self.with_log(self.record, gate.MARKER + json.dumps(result) + "\n")
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.check(record)
+        with self.assertRaises(ValueError):
+            self.check(self.with_log(self.record, "no result here\n"))
+
+    def test_a_runpod_manifest_cannot_use_actions_evidence(self):
+        with self.assertRaises(ValueError):
+            self.check(manifest={**self.manifest, "execution_kind": "runpod-source"})
+
+    def test_the_actions_target_must_be_well_formed(self):
+        gate.validate_actions_target(self.manifest["actions"])
+        good = self.manifest["actions"]
+        for target in (None, {}, {**good, "repository": "owner"}, {**good, "workflow": "scripts/a.yml"},
+                       {**good, "ref": "main"}, {**good, "ref": "refs/tags/v1"}, {**good, "workflow_sha256": "x"},
+                       {**good, "extra": 1}, {key: good[key] for key in ("repository", "workflow")}):
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                gate.validate_actions_target(target)
+
+    def job_environment(self):
+        return {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
+                "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REPOSITORY": "owner/private-ci",
+                "GITHUB_REF": "refs/heads/main", "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1",
+                "GITHUB_SHA": "f" * 40,
+                "GITHUB_WORKFLOW_REF": "owner/private-ci/.github/workflows/corpus.yml@refs/heads/main"}
+
+    def test_the_declared_job_on_the_reviewed_clean_checkout_yields_the_identity_the_checker_accepts(self):
+        clean = ("c" * 40, "d" * 40, False)
+        with patch.dict(os.environ, self.job_environment(), clear=True), \
+                patch.object(gate.os, "geteuid", return_value=1000), \
+                patch.object(gate, "checkout_identity", return_value=clean):
+            identity = gate.execution_context(self.manifest)
+        self.assertEqual(identity, self.github)
+        self.assertEqual(set(identity), gate.ACTIONS_RESULT_KEYS)
+        record = self.with_log(self.record, gate.MARKER + json.dumps({**self.result, "github": identity}) + "\n")
+        self.assertEqual(self.check(record, claim_from=record)["github"], identity)
+        for name, state in (("another commit", ("1" * 40, "d" * 40, False)),
+                            ("another tree", ("c" * 40, "1" * 40, False)), ("dirty", ("c" * 40, "d" * 40, True))):
+            with self.subTest(name), patch.dict(os.environ, self.job_environment(), clear=True), \
+                    patch.object(gate.os, "geteuid", return_value=1000), \
+                    patch.object(gate, "checkout_identity", return_value=state), self.assertRaises(ValueError):
+                gate.execution_context(self.manifest)
+        with patch.dict(os.environ, self.job_environment(), clear=True), \
+                patch.object(gate.os, "geteuid", return_value=0), \
+                patch.object(gate, "checkout_identity", return_value=clean), self.assertRaises(ValueError):
+            gate.execution_context(self.manifest)
+
+    def test_the_run_must_start_in_the_declared_workflow_and_ref(self):
+        base = self.job_environment()
+        for key, value in (("GITHUB_REF", "refs/heads/other"), ("GITHUB_REPOSITORY", "owner/other"),
+                           ("GITHUB_WORKFLOW_REF", "owner/private-ci/.github/workflows/corpus.yml@refs/heads/other"),
+                           ("GITHUB_EVENT_NAME", "push"), ("RUNNER_ENVIRONMENT", "self-hosted")):
+            with self.subTest(key=key), patch.dict(os.environ, {**base, key: value}, clear=True), \
+                    patch.object(gate.os, "geteuid", return_value=1000), \
+                    patch.object(gate, "checkout_identity", return_value=("c" * 40, "d" * 40, False)), \
+                    self.assertRaises(ValueError):
+                gate.execution_context(self.manifest)
+
+    def test_the_checkout_identity_is_the_real_commit_tree_and_any_difference_from_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def git(*arguments):
+                return subprocess.check_output(["git", "-C", directory, "-c", "user.name=t", "-c", "user.email=t@t",
+                                                *arguments], text=True).strip()
+
+            git("init", "-q")
+            (Path(directory) / "a").write_text("a")
+            git("add", "a")
+            git("commit", "-q", "-m", "a")
+            commit, tree = git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
+            self.assertEqual(gate.checkout_identity(directory), (commit, tree, False))
+            (Path(directory) / "untracked").write_text("x")
+            self.assertEqual(gate.checkout_identity(directory), (commit, tree, True))
+
+    def evidence_directory(self, record):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        receipt, data = self.receipt_for(record)
+        path = Path(directory.name) / gate.EVIDENCE_NAME
+        path.write_bytes(data)
+        path.chmod(0o600)
+        return Path(directory.name), receipt
+
+    def test_a_forged_receipt_with_self_consistent_evidence_is_refused_when_github_disagrees(self):
+        forged = self.with_log(self.record, self.record["log"] + "forged line\n")
+        directory, receipt = self.evidence_directory(forged)
+        evidence = (directory / gate.EVIDENCE_NAME).read_bytes()
+        self.assertEqual(gate.check_actions(receipt, self.manifest, evidence)["github"], self.github)
+        with patch.object(gate, "fetch_actions_record", return_value=self.record), self.assertRaises(ValueError):
+            gate.validate_actions(receipt, self.manifest, directory)
+        failed = json.loads(json.dumps(self.record))
+        failed["run"]["conclusion"] = "failure"
+        with patch.object(gate, "fetch_actions_record", return_value=failed), self.assertRaises(ValueError):
+            gate.validate_actions(receipt, self.manifest, directory)
+        with patch.object(gate, "github_bytes", side_effect=ValueError("GitHub API request failed")), \
+                self.assertRaises(ValueError):
+            gate.validate_actions(receipt, self.manifest, directory)
+
+    def test_the_genuine_receipt_is_accepted_only_while_github_still_reports_the_same_run(self):
+        directory, receipt = self.evidence_directory(self.record)
+        with patch.object(gate, "fetch_actions_record", return_value=self.record) as fetch:
+            self.assertEqual(gate.validate_actions(receipt, self.manifest, directory)["github"], self.github)
+        fetch.assert_called_once_with(self.manifest, 7)
+        moved = {**self.record, "workflow_sha256": "1" * 64}
+        with patch.object(gate, "fetch_actions_record", return_value=moved), self.assertRaises(ValueError):
+            gate.validate_actions(receipt, self.manifest, directory)
+        (directory / gate.EVIDENCE_NAME).chmod(0o644)
+        with patch.object(gate, "fetch_actions_record", return_value=self.record), self.assertRaises(ValueError):
+            gate.validate_actions(receipt, self.manifest, directory)
+
+    def test_the_fetched_record_is_githubs_run_job_log_and_workflow(self):
+        run = {"id": 7, "run_attempt": 1, "repository": {"full_name": "owner/private-ci", "private": True},
+               "path": ".github/workflows/corpus.yml", "event": "workflow_dispatch", "status": "completed",
+               "conclusion": "success", "head_sha": "f" * 40, "head_branch": "main",
+               "display_title": self.record["run"]["display_title"]}
+        jobs = [dict(self.record["job"])]
+        requests = []
+
+        def api(path, *options):
+            requests.append((path, options))
+            if path.endswith("/runs/7"):
+                return json.dumps(run).encode()
+            if path.endswith("/jobs"):
+                return json.dumps({"jobs": jobs}).encode()
+            if "/git/commits/" in path:
+                return json.dumps({"tree": {"sha": "d" * 40}}).encode()
+            return self.record["log"].encode() if path.endswith("/logs") else b"workflow"
+
+        with patch.object(gate, "github_bytes", side_effect=api):
+            record = gate.fetch_actions_record(self.manifest, 7)
+        self.assertEqual(record["log"], self.record["log"])
+        self.assertEqual(record["workflow_sha256"], gate.digest(b"workflow"))
+        self.assertEqual((record["run"]["private"], record["runner_commit_tree"]), (True, "d" * 40))
+        self.assertIn(("repos/owner/private-ci/contents/.github/workflows/corpus.yml?ref=" + "f" * 40,
+                       ("-H", "Accept: application/vnd.github.raw+json")), requests)
+        self.assertIn(("repos/aisis-agent/aisis/git/commits/" + "c" * 40, ()), requests)
+        jobs.append(dict(jobs[0], id=10))
+        with patch.object(gate, "github_bytes", side_effect=api), self.assertRaises(ValueError):
+            gate.fetch_actions_record(self.manifest, 7)
+
+    def collect(self, directory, second_fetch=None):
+        manifest, bundle = Path(directory) / "manifest.json", Path(directory) / "payload.tar.gz"
+        manifest.write_text(json.dumps(self.manifest))
+        bundle.write_bytes(b"bundle")
+        for path in (manifest, bundle):
+            path.chmod(0o600)
+        record = self.record_for(gate.file_digest(manifest), gate.file_digest(bundle))
+        args = type("Args", (), {"manifest": str(manifest), "bundle": str(bundle), "run_id": 7,
+                                 "output": str(Path(directory) / "corpus-receipt.json")})()
+        with patch.object(gate, "validate_manifest", return_value={}), \
+                patch.object(gate, "fetch_actions_record", side_effect=[record, second_fetch or record]):
+            gate.collect_actions(args, lambda *a, **k: None)
+
+    def listing(self, directory):
+        return sorted(path.name for path in Path(directory).iterdir())
+
+    def test_collect_publishes_the_receipt_last_and_only_after_the_verifier_accepts_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.collect(directory)
+            self.assertEqual(self.listing(directory),
+                             [gate.EVIDENCE_NAME, "corpus-receipt.json", "manifest.json", "payload.tar.gz"])
+            for name in (gate.EVIDENCE_NAME, "corpus-receipt.json"):
+                self.assertEqual((Path(directory) / name).stat().st_mode & 0o777, 0o600)
+
+    def test_collect_leaves_nothing_behind_when_github_disagrees_or_the_receipt_exists(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(ValueError):
+                self.collect(directory, self.record_for("0" * 64, "0" * 64))
+            self.assertEqual(self.listing(directory), ["manifest.json", "payload.tar.gz"])
+            (Path(directory) / "corpus-receipt.json").write_text("keep")
+            with self.assertRaises(FileExistsError):
+                self.collect(directory)
+            self.assertEqual((Path(directory) / "corpus-receipt.json").read_text(), "keep")
+            self.assertEqual(self.listing(directory), ["corpus-receipt.json", "manifest.json", "payload.tar.gz"])
+
+    def test_collect_refuses_a_stale_evidence_file_and_an_output_elsewhere_without_touching_anything(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / gate.EVIDENCE_NAME).write_text("stale")
+            with self.assertRaisesRegex(ValueError, "already exists"):
+                self.collect(directory)
+            self.assertEqual((Path(directory) / gate.EVIDENCE_NAME).read_text(), "stale")
+            self.assertEqual(self.listing(directory), [gate.EVIDENCE_NAME, "manifest.json", "payload.tar.gz"])
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as elsewhere:
+            with patch.object(gate, "validate_manifest", return_value={}):
+                manifest = Path(directory) / "manifest.json"
+                manifest.write_text(json.dumps(self.manifest))
+                args = type("Args", (), {"manifest": str(manifest), "bundle": str(manifest), "run_id": 7,
+                                         "output": str(Path(elsewhere) / "corpus-receipt.json")})()
+                with self.assertRaisesRegex(ValueError, "beside its original manifest"):
+                    gate.collect_actions(args, lambda *a, **k: None)
+            self.assertEqual(self.listing(elsewhere), [])
+
+    def test_a_runpod_manifest_still_needs_the_native_unprivileged_context(self):
+        runpod = {"execution_kind": "runpod-source"}
+        with patch.dict(os.environ, {"RUNPOD_RUN": "1"}, clear=True), patch.object(gate.os, "geteuid", return_value=1000):
+            self.assertIsNone(gate.execution_context(runpod))
+        for environment, euid in (({}, 1000), ({"RUNPOD_RUN": "1"}, 0)):
+            with patch.dict(os.environ, environment, clear=True), patch.object(gate.os, "geteuid", return_value=euid), \
+                    self.assertRaises(ValueError):
+                gate.execution_context(runpod)
+
+    def receipt_file(self, directory, receipt):
+        manifest = Path(directory) / "manifest.json"
+        manifest.write_text(json.dumps(self.manifest))
+        path = Path(directory) / "corpus-receipt.json"
+        path.write_text(json.dumps({"schema": gate.RECEIPT_SCHEMA, "manifest_sha256": gate.file_digest(manifest),
+                                    "bundle_sha256": "b" * 64, **receipt}))
+        for item in (manifest, path):
+            item.chmod(0o600)
+        return path
+
+    def test_a_receipt_must_carry_exactly_one_kind_of_execution_evidence(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(gate, "validate_manifest", return_value={}):
+            for receipt in ({}, {"native": {}, "actions": {}}):
+                with self.subTest(receipt=receipt), self.assertRaisesRegex(ValueError, "exactly one"):
+                    gate.evidence(self.receipt_file(directory, receipt))
+
+    def test_actions_and_runpod_evidence_cannot_be_collected_or_validated_as_each_other(self):
+        with self.assertRaisesRegex(ValueError, "RunPod"):
+            gate.validate_native({"native": {}, "manifest_sha256": "a" * 64, "bundle_sha256": "b" * 64}, self.manifest)
+        with tempfile.TemporaryDirectory() as directory, patch.object(gate, "validate_manifest", return_value={}):
+            self.receipt_file(directory, {})
+            args = type("Args", (), {"manifest": str(Path(directory) / "manifest.json")})()
+            with self.assertRaisesRegex(ValueError, "RunPod"):
+                gate.collect(args, lambda *a, **k: None)
+
+    def test_an_actions_manifest_needs_a_well_formed_target(self):
+        with self.assertRaisesRegex(ValueError, "Actions target"):
+            gate.validate_manifest({"schema": gate.SCHEMA, "execution_kind": "actions-source",
+                                    "actions": {"repository": "x"}})
+
+    def test_gh_runs_against_github_com_without_redirecting_environment_and_says_why_it_failed(self):
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append((command, kwargs["env"]))
+            return type("Process", (), {"returncode": 1, "stdout": b"", "stderr": b"gh: Not Found (HTTP 404)\n"})()
+
+        redirect = {"GH_HOST": "evil.example", "GH_ENTERPRISE_TOKEN": "t", "GH_CONFIG_DIR": "/tmp/x",
+                    "XDG_CONFIG_HOME": "/tmp/y", "SSL_CERT_FILE": "/x", "HOME": "/tmp/z", "PATH": os.environ["PATH"]}
+        with patch.dict(os.environ, redirect), patch.object(gate.subprocess, "run", side_effect=run), \
+                self.assertRaisesRegex(ValueError, "404"):
+            gate.github_bytes("repos/o/r/actions/runs/1", "--allow-escape-sequences")
+        command, env = calls[0]
+        self.assertEqual(command, ["gh", "api", "--hostname", "github.com", "--allow-escape-sequences",
+                                   "repos/o/r/actions/runs/1"])
+        self.assertEqual(set(env) & {"GH_HOST", "GH_ENTERPRISE_TOKEN", "GH_CONFIG_DIR", "XDG_CONFIG_HOME",
+                                     "SSL_CERT_FILE"}, set())
+        self.assertEqual(env["HOME"], pwd.getpwuid(os.getuid()).pw_dir)
+        self.assertEqual(env["PATH"], os.environ["PATH"])
+
+
 class RunnerEnvironmentTests(unittest.TestCase):
     def test_host_credentials_and_reachable_default_endpoints_are_not_inherited(self):
         captured = []
@@ -439,12 +807,12 @@ class ResultIdentityTests(unittest.TestCase):
                       for name, grammar in (("stage", "off"), ("prod", "on"))],
         }
         raw = ("AISIS_CORPUS_RESULT_V1=" + json.dumps(result) + "\n").encode()
-        self.assertEqual(gate.native_result(raw, "a" * 64, "b" * 64, "c" * 64, "on")["modes"][1]["name"], "prod")
+        self.assertEqual(gate.marked_result(raw, "a" * 64, "b" * 64, "c" * 64, "on")["modes"][1]["name"], "prod")
         for field in ("manifest_sha256", "bundle_sha256", "runner_sha256", "node_sha256", "test_runtime_inputs"):
             changed = {**result, field: "d" * 64}
             data = ("AISIS_CORPUS_RESULT_V1=" + json.dumps(changed) + "\n").encode()
             with self.subTest(field=field), self.assertRaises(ValueError):
-                gate.native_result(data, "a" * 64, "b" * 64, "c" * 64, "on")
+                gate.marked_result(data, "a" * 64, "b" * 64, "c" * 64, "on")
 
     def test_actual_python_identity_is_required_in_native_evidence(self):
         valid = {"implementation": "CPython", "version": "3.12.0",
