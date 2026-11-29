@@ -56,6 +56,7 @@ WEEKDAYS = ("понедельник", "вторник", "среда", "четв�
 ADAPTER_EXECUTORS = frozenset(("clock.say", "clock.date", "dialog.repeat_last", "timer.start", "timer.cancel",
                                "timer.remaining", "alarm.set", "alarm.cancel", "reminder.cancel", "ha.climate", "ha.climate_delta",
                                "ha.light_color", "ha.light_brightness", "ha.climate_status", "skill.math", "skill.weather", "skill.capabilities"))
+QUASAR_STATUS_BUDGET_S = 0.2   # the quasar overlay gives the hook 250 ms (adapter.intent_decide); the status read must fit or hand over
 TIMER_PREFIXES = ("timer.", "alarm.", "reminder.")   # the executors that need the TimerBook
 VOLUME_EXECUTORS = frozenset(("speaker.volume", "speaker.volume_delta"))
 FALLBACK_BAND = -1             # intents with priority below zero are the catch-alls: they read what the skills left
@@ -637,7 +638,16 @@ class IntentRouter:
             return Route("volume", volume=volume_from(decision), intent=intent, source="grammar")
         if executor == "dialog.end":
             return Route("dialog_end", intent=intent, source="grammar")
-        text = await self._adapter_executor(station, decision, executor, args)
+        if via_quasar and executor == "ha.climate_status":
+            # Read-only, so giving up is safe: past the overlay's 250 ms the hook has already answered `none`, and the quasar layer's own
+            # answer must not be followed by a late second one.
+            try:
+                text = await asyncio.wait_for(self._adapter_executor(station, decision, executor, args), QUASAR_STATUS_BUDGET_S)
+            except asyncio.TimeoutError:
+                utterance_trace.note(reply_why="ha_status_over_hook_budget")
+                return NONE
+        else:
+            text = await self._adapter_executor(station, decision, executor, args)
         if text is None:
             return NONE
         return Route("reply", text, intent=intent, source="skill" if intent.startswith("skill.") else "grammar")

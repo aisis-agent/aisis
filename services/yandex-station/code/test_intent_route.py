@@ -559,6 +559,16 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         await r.route("M10DST310HXNPK", "сделай теплее")
         self.assertEqual(ha.stations, ["M00ZRW3008RAJG", "M10DST310HXNPK"])
 
+    async def test_a_slow_status_read_on_the_quasar_hook_hands_over_instead_of_answering_late(self):
+        class Slow(FakeHa):
+            async def run(self, executor, args, station=None):
+                await asyncio.sleep(5)
+                return "поздно"
+        r = router(ha=Slow())
+        with patch.object(intent_route, "QUASAR_STATUS_BUDGET_S", 0.01):
+            got = await r.route("quasar", "какие кондиционеры включены", phase="pre", via_quasar=True)
+        self.assertEqual(got.kind, "none")
+
     async def test_degrees_are_the_ac_and_never_the_volume(self):
         ha = FakeHa()
         r = router(ha=ha)
