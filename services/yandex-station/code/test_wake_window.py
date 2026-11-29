@@ -74,6 +74,13 @@ class HistoryBurst(unittest.TestCase):
     def test_the_history_is_the_audio_that_arrived_ahead_of_real_time(self):
         self.assertEqual(wake_window.history_ms(audio_ms=2920, elapsed_ms=600), 2320)
 
+    def test_a_lead_just_over_two_point_four_five_seconds_is_still_a_history(self):
+        """2026-11-27/28 (gateway journal): 34 of 242 activation streams measured a lead of 2451-2470 ms and lost the name cut —
+        the owner's «Алиса, стоп» of 2026-11-28 17:00 became «Кондиционер 1 со 100.». The whole-session lead of every one of them
+        is 2.42-2.49 s (a slightly larger station buffer), nothing like the late socket of 2026-11-20 (3.48 s ahead, and the one
+        stream over the new ceiling in the same journal)."""
+        self.assertEqual(wake_window.history_ms(audio_ms=3063, elapsed_ms=600), 2463)
+
     def test_a_stream_that_arrives_in_real_time_has_no_history(self):
         """A follow-up turn (no wake word): the audio is live from the first frame."""
         self.assertIsNone(wake_window.history_ms(audio_ms=640, elapsed_ms=600))
@@ -345,6 +352,20 @@ class Gate(unittest.TestCase):
         cut_ms = len(removed) * 1000 // (2 * RATE)
         self.assertGreaterEqual(cut_ms, 2000)
         self.assertLessEqual(cut_ms, 2440, "the request's first word starts at 2.48 s")
+
+    def test_a_history_of_two_point_four_six_seconds_delivered_at_once_is_cut(self):
+        """The measured 2451-2470 ms band (2026-11-28 17:00:16, «Алиса, стоп»): the burst carries only the history, the name ends
+        0.42 s before its end and the request starts 0.22 s behind the name, the normal geometry."""
+        levels = history(2040, gap_ms=220, total_ms=2463 + 900)
+        pcm = self.stream(levels)
+        gate = wake_window.Gate(RATE)
+        out, removed = self.play(gate, pcm, burst_ms=2463)
+        self.assertIsNotNone(removed)
+        self.assertEqual(removed + out, pcm)
+        self.assertAlmostEqual(gate.history, 2463, delta=20)
+        cut_ms = len(removed) * 1000 // (2 * RATE)
+        self.assertGreaterEqual(cut_ms, 2040, "a piece of the name stays in the audio")
+        self.assertLessEqual(cut_ms, 2040 + 220, "the request's first frame is not cut")
 
     def test_a_stream_that_ends_before_the_decision_is_released_whole(self):
         pcm = self.stream(history(2040, gap_ms=140, total_ms=HISTORY))
