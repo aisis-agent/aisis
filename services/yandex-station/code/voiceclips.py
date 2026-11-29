@@ -192,34 +192,88 @@ def _asks(actions_json, transcript) -> bool:
     return wanted != "" and any(isinstance(r, dict) and r.get("kind") == "запрос" and _words(r.get("text")) == wanted for r in requests)
 
 
+MAX_DIALOG_S = 6 * 3600      # a dialog longer than this is not looked for: it bounds the range scan of the ts_start index
+UNLINKED = 1e9               # the price of leaving a clip with no dialog in the in-order matching: any real distance is cheaper
+# Both bounds are on ts_start itself, so the dialogs_ts index answers the range; the end of the dialog only filters what it returned.
+DIALOGS_AROUND = ("SELECT id, station, ts_start, actions FROM dialogs WHERE kind=? AND ts_start BETWEEN ? AND ? "
+                  "AND ?<=COALESCE(ts_end, ts_start+3600)+15")
+
+
+def _dialogs_around(conn: sqlite3.Connection, kind: str, ts: float) -> list[tuple]:
+    return conn.execute(DIALOGS_AROUND, (kind, ts - MAX_DIALOG_S, ts + 5, ts)).fetchall()
+
+
+def _in_order(clips: list[tuple], dialogs: dict[str, tuple], fits: dict[str, set[str]]) -> dict[str, str]:
+    """One recording to one dialog, in the order they happened: clip id -> dialog id for `clips` [(id, ts, station)] and the candidate `dialogs`
+    {id: (station, ts_start)}; `fits[clip id]` are the dialog ids that may hold the clip. Two identical commands seconds apart with delayed audio
+    would each pick the nearer, later dialog; matching the sorted clips to the sorted dialogs without crossing gives the first the first. The cost
+    is the distance in time, a station other than the dialog's costing a little more (a preference: dialogs imported from the quasar log all carry
+    the default station). Clips with no feasible dialog stay unlinked."""
+    clips = sorted(clips, key=lambda c: c[1])
+    ordered = sorted(dialogs, key=lambda d: dialogs[d][1])
+
+    def cost(clip, dialog_id):
+        station, started = dialogs[dialog_id]
+        return abs(started - clip[1]) + (0.5 if clip[2] is not None and station != clip[2] else 0.0)
+
+    rows, cols = len(clips), len(ordered)
+    best = [[0.0] * (cols + 1) for _ in range(rows + 1)]
+    for i in range(rows - 1, -1, -1):
+        best[i][cols] = best[i + 1][cols] + UNLINKED
+        for j in range(cols - 1, -1, -1):
+            options = [best[i + 1][j] + UNLINKED, best[i][j + 1]]
+            if ordered[j] in fits[clips[i][0]]:
+                options.append(cost(clips[i], ordered[j]) + best[i + 1][j + 1])
+            best[i][j] = min(options)
+    links, i, j = {}, 0, 0
+    while i < rows and j < cols:
+        if ordered[j] in fits[clips[i][0]] and best[i][j] == cost(clips[i], ordered[j]) + best[i + 1][j + 1]:
+            links[clips[i][0]] = ordered[j]
+            i, j = i + 1, j + 1
+        elif best[i][j] == best[i][j + 1]:
+            j += 1
+        else:
+            i += 1
+    return links
+
+
 def link_dialogs(db_path: str) -> int:
     """Attach unlinked clips (older than 30 s, so the dialog row has settled) to the dialog whose window holds them.
     A clip the gateway cut belongs to a voice dialog (the latest one that started before it). One the speaker recognised on
-    the device (trigger `spotter`) belongs to the text dialog that asked the same words and started closest to it, preferring
-    one of its own station (a command the device ran alone stays unlinked rather than join a neighbour's dialog):
-    commands are said in quick succession and carry no wake word, so «the latest» would hand the first one to the second's
-    dialog. The station is a preference, not a filter: dialogs imported from the quasar log all carry the default station.
-    Picked per clip, not in one UPDATE: older SQLite cannot see the outer row from a subquery's ORDER BY."""
+    the device (trigger `spotter`) belongs to the text dialog that asked the same words, one recording to one dialog and in the
+    order they happened (`_in_order`), preferring one of its own station (a command the device ran alone stays unlinked rather than
+    join a neighbour's dialog): commands are said in quick succession and carry no wake word, so «the latest» would hand the first one
+    to the second's dialog, and with delayed audio so would «the nearest». A dialog another recording already holds is not offered again."""
     conn = connect(db_path)
     try:
-        clips = conn.execute("SELECT id, ts, trigger, station, transcript FROM voice_clips WHERE dialog_id IS NULL AND ts<?",
+        clips = conn.execute("SELECT id, ts, trigger, station, transcript FROM voice_clips WHERE dialog_id IS NULL AND ts<? ORDER BY ts",
                              (time.time() - 30,)).fetchall()
         linked = 0
+        spotter = {}   # words -> [(clip id, ts, station)], and the candidate dialogs of those clips
+        dialogs: dict[str, tuple] = {}
+        fits: dict[str, set[str]] = {}
         for clip_id, ts, trigger, station, transcript in clips:
-            spotter = trigger == SPOTTER_TRIGGER
-            dialogs = conn.execute(
-                "SELECT id, station, ts_start, actions FROM dialogs WHERE kind=? AND ts_start-5<=? AND ?<=COALESCE(ts_end, ts_start+3600)+15",
-                ("text" if spotter else "voice", ts, ts)).fetchall()
-            if spotter:  # only the dialog of the same words: a command the device ran alone has no dialog, never a neighbour's
-                dialogs = [d for d in dialogs if _asks(d[3], transcript)]
-            if not dialogs:
+            if trigger == SPOTTER_TRIGGER:   # only the dialog of the same words: a command the device ran alone has no dialog, never a neighbour's
+                found = [d for d in _dialogs_around(conn, "text", ts) if _asks(d[3], transcript)]
+                if found:
+                    spotter.setdefault(_words(transcript), []).append((clip_id, ts, station))
+                    fits[clip_id] = {d[0] for d in found}
+                    dialogs.update({d[0]: (d[1], d[2]) for d in found})
                 continue
-            if spotter:
-                best = min(dialogs, key=lambda d: (station is not None and d[1] != station, abs(d[2] - ts)))
-            else:
-                best = max(dialogs, key=lambda d: d[2])
-            # Conditional: another linker (the feed, a dashboard request) may have linked this clip since the SELECT.
-            linked += conn.execute("UPDATE voice_clips SET dialog_id=? WHERE id=? AND dialog_id IS NULL", (best[0], clip_id)).rowcount
+            voice = _dialogs_around(conn, "voice", ts)
+            if voice:
+                best = max(voice, key=lambda d: d[2])
+                # Conditional: another linker (the feed, a dashboard request) may have linked this clip since the SELECT.
+                linked += conn.execute("UPDATE voice_clips SET dialog_id=? WHERE id=? AND dialog_id IS NULL", (best[0], clip_id)).rowcount
+        if dialogs:
+            held = {row[0] for row in conn.execute(
+                "SELECT dialog_id FROM voice_clips WHERE trigger=? AND dialog_id IS NOT NULL AND ts BETWEEN ? AND ?",
+                (SPOTTER_TRIGGER, min(c[1] for group in spotter.values() for c in group) - MAX_DIALOG_S,
+                 max(c[1] for group in spotter.values() for c in group) + MAX_DIALOG_S))}
+            for group in spotter.values():
+                offered = {d: dialogs[d] for d in {d for c in group for d in fits[c[0]]} - held}
+                for clip_id, dialog_id in _in_order(group, offered, fits).items():
+                    linked += conn.execute("UPDATE voice_clips SET dialog_id=? WHERE id=? AND dialog_id IS NULL", (dialog_id, clip_id)).rowcount
         conn.commit()
         return linked
     except sqlite3.OperationalError as exc:
