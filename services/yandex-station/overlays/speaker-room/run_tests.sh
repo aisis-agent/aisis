@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs tests/*.mts against the overlay applied to the active quasar image's own sources, in scratch containers with no
-# network (a mocked Home Assistant, no device actions, no sound). Nothing is deployed or restarted.
+# network (a mocked Home Assistant, no device actions, no sound). Nothing is deployed or restarted. The container may run
+# the original sources or this overlay already: prepare_overlay.py accepts exactly those two states.
 #
 #   run_tests.sh [CONTAINER]        CONTAINER defaults to the active prod colour's quasar container
 set -euo pipefail

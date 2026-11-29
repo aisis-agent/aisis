@@ -300,6 +300,12 @@ python3 -m intent_grammar nightly morning                                     # 
 python3 -m intent_grammar nightly label "<phrase>" <TRUTH>                    # queue an owner label for the real corpus
 ```
 
+The loop host's `python3` is not CI's (3.14, no aiohttp), so the loop's test step is `services/yandex-station/code/run_grammar_tests.sh`: it runs
+`test_intent_grammar test_intent_route` (or the modules given as arguments) under Python 3.12 with the hash-pinned `scripts/requirements-ci.txt`
+through `uv`, which builds and caches the environment itself. The loop reports through `task comment 164`; a night with no proposal removes its clean
+worktree with `rig worktree remove intent-nightly-<date>`. `answered_without_model_share` counts a brain-layer row as answered only when its decision is a real
+intent: `asr.*` and `refuse.unknown` decisions stay open, exactly like rows with no decision.
+
 Every night at 03:30 (`systemd/aisis-intent-nightly.timer`, `Persistent=true` so a missed night runs at the next boot; `systemd/aisis-intent-nightly.service` runs `nightly run`):
 
 1. **Extract** the last 24 h of spoken utterances from the dialog store with the layer that answered each (quasar fast layer / brain / nothing).
