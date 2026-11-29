@@ -250,6 +250,10 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   Tier B's acceptance bar is relative (owner decision, ticket #59): over the clips production routes well from the exact text, a candidate
   must not be worse than the current recogniser and must be measurably better (more clips only it gets right, two-sided exact sign test
   p < 0.05, per condition: `relative_bar` in `summary.json`); the absolute 95 % / 85 % rates stay in the table as reported metrics.
+  The bar is issued only on complete, current evidence (#217): the manifest must be the whole corpus, voice and condition plan (a `build --limit`
+  smoke build or a corpus row appended after the build sets `plan_gap` and withholds every bar), and a result line counts only when its audio
+  fingerprint equals the current clip's (a fixture rebuilt under the same id is missing until `run` transcribes it again). An empty transcript of
+  an addressed phrase is a miss; the replay cache is regenerated under a file lock; the compared quasar action leaves out `trace` and `via`.
 - **State lives in**: `~/.local/share/aisis/` (venvs `venv/`, `embed-venv/`,
   `dsp-bench-venv/`, `bluegreen-state/`, `corpus/`, `models/`, `prompts/`,
   `releases/`, `voice-archive/`, `dashboard-ui/`, `pm-deps/`, `dialogs.sqlite3`,
