@@ -302,7 +302,7 @@ cmd_adopt() {
 # module the new code newly depends on (or calls a new function of) would otherwise be missing or stale at the restart.
 unit_companion_candidates() {
   case $1 in
-    adapter) echo "announcement_cache.py asr_correct.py calc.py capabilities.py clarify.py classifier_journal.py correction.py dialog_context.py dialogstore.py extra_dict.py fast_tier.py ha_actions.py home_status.py hypothesis_store.py intent_route.py jev.py laya_quality.py laya_route.py led_animation.py memory.py music_airplay.py reply_guard.py timers.py tts_settings.py uniproxy_tts.py user_prompt.py utterance_trace.py voice_skills.py voice_vocab.py wake_word.py" ;;
+    adapter) echo "announcement_cache.py asr_correct.py calc.py capabilities.py clarify.py classifier_journal.py correction.py dialog_context.py dialogstore.py extra_dict.py fast_tier.py ha_actions.py home_status.py hypothesis_store.py intent_route.py jev.py key_pause.py laya_quality.py laya_route.py led_animation.py memory.py music_airplay.py reply_guard.py timers.py tts_settings.py uniproxy_tts.py user_prompt.py utterance_trace.py voice_skills.py voice_vocab.py wake_word.py" ;;
     stt) echo "dsp_settings.py extra_dict.py ha_actions.py ha_client.py hint_echo.py home_status.py music_airplay.py second_opinion.py speakerid.py speech_frontend.py spotter_clips.py stt_tuning.py tone_guard.py tvpause.py utterance_arbiter.py utterance_trace.py voice_vocab.py voiceclips.py wake_window.py wake_word.py" ;;
     ha-cli) echo "ha_verify.py ha_action_log.py" ;;
   esac

@@ -99,6 +99,7 @@ class InstallerTest(unittest.TestCase):
         for name in ("adapter.py", "clipfeed.py", "dashboard.py", "extra_dict_dynamic.py", "pm_cdp_server.py", "stt_wyoming.py"):
             (code / name).write_text("# entry\n")
         (code / "quasar_lan_proxy.py").write_text("# entry: reads ALLOWED_PEERS\n")
+        (self.repo / "scripts" / "aisis_main_sync.py").write_text("# entry\n")
         (self.repo / self.BLUEGREEN).mkdir(parents=True)
         (self.repo / self.BLUEGREEN / "failover.py").write_text("# entry\n")
         for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "init"],

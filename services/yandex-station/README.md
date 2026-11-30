@@ -292,6 +292,26 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   fish.key, per-feature json), `~/.cache/aisis/` (quasar-source checkout, fillers),
   `~/.local/state/aisis/` (adapter/pm sqlite, quasar-prod container state).
   Secrets (fish.key, runtime.env, *.env with tokens, sqlite) are never committed.
+- **Setting secrets (one command, no typing)**: `scripts/aisis_secrets.py init` generates `AISIS_ADAPTER_TOKEN` when `runtime.env` has none
+  and sets `AISIS_DASHBOARD_ALLOWED` (in `ha-dashboard.env`, which the dashboard unit reads) to this host's LAN /24 when it is unset;
+  `scripts/aisis_secrets.py set AISIS_ADAPTER_TOKEN` rotates the token, `set KEY` (value on stdin, no echo) sets any other key
+  (`AISIS_DASHBOARD_ALLOWED` and `AISIS_DASHBOARD_PORT` go to `ha-dashboard.env`, everything else to `runtime.env`; `set KEY=VALUE` works but shows the value in argv).
+  Files are rewritten atomically with mode 0600, other lines stay, values are never printed (and must have no quote, backslash, dollar sign or
+  whitespace, which systemd and compose read differently), and only the running units that read the file are restarted (adapter, STT gateway
+  and PM bridge for `runtime.env`, the dashboard for `ha-dashboard.env`); `--no-restart` only writes. A key is written only when this
+  checkout's code honours it: the token needs `bluegreen/compose.bluegreen.yaml` to forward it to the quasar container, the allow-list needs
+  the dashboard to enforce it; otherwise `init` skips it and `set` exits 3. The adapter enforces the token the moment it restarts, so it is
+  restarted only when `docker inspect` shows the running quasar container already carrying the new token; otherwise the token waits in
+  `runtime.env` (any other restart of those units would enforce it, so deploy promptly) for a blue/green deploy; after every running color
+  carries it (the previous color stays warm, so a second deploy or stopping the standby), `scripts/aisis_secrets.py activate` restarts the
+  three units (exit 3 until then). Rotating an enforced token needs the same two steps and silences the speaker between them: do it in a
+  quiet window.
+- **Primary checkout follows main by itself**: `aisis-main-sync.timer` (every 3 minutes; runs from the `deploy-main` worktree via a
+  drop-in; installed by `scripts/install-systemd-units.sh`) runs `scripts/aisis_main_sync.py`, which fast-forwards `~/xp/aisis` to
+  `origin/main` with `merge --ff-only --no-overwrite-ignore`: it never stashes, resets or restores anything. A dirty tree is first saved
+  with `rig checkpoint` (once per origin/main commit) and its untracked files that equal origin/main are dropped; local edits in files
+  the update does not touch stay as they are. An edit, an untracked file or an ignored file in the way makes the job exit 1 with git's
+  reason and change nothing; a checkout on another branch, an operation in progress or local commits make it do nothing.
 - **Blue/green deploys**: prebuild one immutable candidate, export its reviewed
   source/dependency closure, execute all original cases with the maintained layer checks through native RunPod (or, with no RunPod balance, a GitHub Actions job),
   and collect the real receipt as described in [the corpus protocol](corpus-runner/README.md).
@@ -533,6 +553,11 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   A clip the gateway cut links to the voice dialog that was running when it was cut (the latest dialog that started at or before the clip and
   had not ended; else the nearest one starting up to 5 s after it; else one that ended within the last 15 s). A websocket recycle seconds after a request opens an empty dialog of its own and
   must not take the request's clip: the post would read «ответ не найден (диалог webSocketClose)» for an answered question.
+  The gateway also measures the upload with the live VAD (shadow, #271): a recording with no speech in it logs `stt_spotter_silent_shadow clip=… rms=… peak=…` and
+  carries `reason='silent'` and a «🔇 в записи нет звука» line in the feed caption; no action, text or answer changes.
+  A Claude key the router paused for billing (`cooldowns` in the router's `router.sqlite3`, `key_pause.py`) is not probed by the speech corrector until the
+  persisted resume time (a pause the corrector finds itself is written back, 1/3/12/24 h without a provider time); the owner gets one Telegram message per key per
+  pause window (`key-pause-alerts.sqlite3` in `AISIS_CLAUDE_STATE_DIR`), none for skips (#297, #291).
 - **How an utterance was processed (diagnostics, session links)**: the adapter writes one record per call it answers into
   `utterance_traces` of `dialogs.sqlite3` (`utterance_trace.py`; the quasar hook's `/intent/decide` call is `via: hook`,
   the adapter's text request `via: turn`): layer (grammar / skill / calc / jev / brain / error / none; shown as «встроенный обработчик» for `skill`), the grammar's decision with
@@ -706,8 +731,9 @@ never read aloud.
   `/healthz` of the adapter shows the store. The gateway's websocket names its station in the `x-aisis-station` header (the quasar
   fork sets it from the connected speaker's id, UB-277; `?station=` is read too), so the evidence is stored under that station; a
   client that names none (a quasar image from before that fork) is stored for any station. The adapter checks `AISIS_ADAPTER_TOKEN`: give
-  the gateway unit the same value. With speaker enforcement on, the words of a foreign voice (the empty `foreign_voice` final) are
-  never published, however late the opinion arrives, and that final does not wait for the opinion; it is still kept with the clip.
+  the gateway unit the same value. A voice the speaker check calls foreign is served like any guest (spec 140: household defaults,
+  never rejected for not being enrolled): its words and its opinion are published like the owner's. The speaker check scores the request audio alone
+  (never the activation word the wake window cut away), is a hint and never delays the final; the only modes are `off` and `shadow` (a stored `enforce` runs as `shadow`).
   **Shadow only in this change:** nothing reads the stored evidence yet (the consumers arrive with the correction-FSM change), and
   with `AISIS_HYP_ENABLED` unset there is no opinion, hence no publish and no wait.
 - **Spotter path.** `POST /spotter-clip` runs the same decode on the uploaded audio after answering it and publishes with
