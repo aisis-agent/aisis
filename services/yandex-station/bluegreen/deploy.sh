@@ -302,7 +302,7 @@ cmd_adopt() {
 # module the new code newly depends on (or calls a new function of) would otherwise be missing or stale at the restart.
 unit_companion_candidates() {
   case $1 in
-    adapter) echo "announcement_cache.py hypothesis_store.py laya_route.py laya_quality.py classifier_journal.py asr_correct.py" ;;
+    adapter) echo "announcement_cache.py hypothesis_store.py laya_route.py laya_quality.py classifier_journal.py asr_correct.py key_pause.py" ;;
     stt) echo "second_opinion.py spotter_clips.py voiceclips.py dsp_settings.py extra_dict.py hint_echo.py speech_frontend.py stt_tuning.py tone_guard.py utterance_arbiter.py voice_vocab.py wake_window.py wake_word.py" ;;
     ha-cli) echo "ha_verify.py ha_action_log.py" ;;
   esac

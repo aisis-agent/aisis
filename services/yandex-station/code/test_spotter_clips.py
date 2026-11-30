@@ -64,6 +64,17 @@ class ArchiveSpotterClip(unittest.TestCase):
         self.assertGreater(clip["peak"], 1000)
         self.assertTrue(voiceclips.clip_file(self.db, saved["clip"]).is_file(), "the feed finds the recording on disk")
 
+    def test_a_recording_with_no_speech_is_marked_silent_in_shadow_and_a_spoken_one_is_not(self):
+        with self.assertLogs("aisis.spotter_clips", "INFO") as logs:
+            silent = spotter_clips.archive(self.db, ogg_opus(2.0, amplitude=0.0), "тише", voiced_ms=lambda pcm: 0)
+        self.assertTrue(any("stt_spotter_silent_shadow clip=%s rms=0 peak=0" % silent["clip"] in line for line in logs.output))
+        spoken = spotter_clips.archive(self.db, ogg_opus(1.2, amplitude=2.0), "тише", voiced_ms=lambda pcm: 900)
+        quiet, loud = self.row(silent["clip"]), self.row(spoken["clip"])
+        self.assertEqual((quiet["reason"], quiet["status"], quiet["transcript"]), ("silent", "sent", "тише"), "the text and status stay as the speaker sent them")
+        self.assertIsNone(loud["reason"])
+        self.assertIn("в записи нет звука", clipfeed.build_caption(quiet, "✅ выполнено", 1))
+        self.assertNotIn("в записи нет звука", clipfeed.build_caption(loud, "✅ выполнено", 1))
+
     def test_the_caption_says_the_speaker_recognised_it_and_does_not_invent_vad_figures(self):
         saved = spotter_clips.archive(self.db, ogg_opus(1.0), "включи свет")
         clip = self.row(saved["clip"])
@@ -263,12 +274,12 @@ class GatewayRoute(unittest.TestCase):
         self.addCleanup(lambda: os.environ.pop("AISIS_VOICE_ARCHIVE", None) if self.old_root is None
                         else os.environ.__setitem__("AISIS_VOICE_ARCHIVE", self.old_root))
 
-    def post(self, audio, headers, archive=True):
+    def post(self, audio, headers, archive=True, vad_factory=None):
         import stt_wyoming
         from aiohttp.test_utils import TestClient, TestServer
 
         async def run():
-            gateway = stt_wyoming.STTGateway(env=self.env, archive=archive, verifier=object())
+            gateway = stt_wyoming.STTGateway(env=self.env, archive=archive, verifier=object(), vad_factory=vad_factory)
             async with TestClient(TestServer(gateway.app())) as client:
                 response = await client.post("/spotter-clip", data=audio, headers=headers)
                 return response.status, await response.text()
@@ -286,6 +297,37 @@ class GatewayRoute(unittest.TestCase):
         row = conn.execute("SELECT transcript, trigger, status FROM voice_clips").fetchall()
         conn.close()
         self.assertEqual(row, [("включи свет", "spotter", "sent")])
+
+    def test_the_gateway_marks_an_upload_the_vad_hears_no_speech_in_and_leaves_a_spoken_one(self):
+        class Vad:
+            def __init__(self, speech):
+                self.speech = speech
+
+            def is_speech(self, frame, rate):
+                return self.speech
+
+        for speech, reason in ((False, "silent"), (True, None)):
+            with self.subTest(speech=speech):
+                conn = voiceclips.connect(self.env["AISIS_DIALOGS_DB"])
+                conn.execute("DELETE FROM voice_clips")
+                conn.commit()
+                conn.close()
+                status, body = self.post(ogg_opus(1.0, amplitude=1.0), self.headers(), vad_factory=lambda speech=speech: Vad(speech))
+                self.assertEqual(status, 201, body)
+                conn = voiceclips.connect(self.env["AISIS_DIALOGS_DB"])
+                row = conn.execute("SELECT reason, status, transcript FROM voice_clips").fetchall()
+                conn.close()
+                self.assertEqual(row, [(reason, "sent", "включи свет")])
+
+    def test_a_failing_vad_never_keeps_the_recording_out_of_the_archive(self):
+        def broken():
+            raise RuntimeError("no vad")
+        status, body = self.post(ogg_opus(1.0, amplitude=1.0), self.headers(), vad_factory=broken)
+        self.assertEqual(status, 201, body)
+        conn = voiceclips.connect(self.env["AISIS_DIALOGS_DB"])
+        row = conn.execute("SELECT reason, voiced_ms FROM voice_clips").fetchall()
+        conn.close()
+        self.assertEqual(row, [(None, None)])
 
     def test_spotter_uploads_alone_still_apply_the_retention_window(self):
         os.environ["AISIS_VOICE_RETENTION_DAYS"] = "1"
