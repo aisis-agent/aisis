@@ -602,6 +602,16 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         r.note_reply("st", "Рассказать подробнее?", brain=True)
         self.assertEqual((await r.route("st", "дальше")).kind, "none")                # «дальше» answers the brain's question: its story goes on
 
+    async def test_a_yes_to_a_media_key_reading_is_never_answered_with_nothing_plays(self):
+        """A repair dialog's «да» to the reading «дальше» runs on the turn when the hook is off: nothing is pressed there, so the answer is the
+        request to say it again, not a claim that nothing plays while the TV may be playing."""
+        r = router()
+        for text in ("дальше", "пауза", "продолжи", "предыдущий трек"):
+            with self.subTest(text=text):
+                got = await r._run_reading("st", intent_route.correction.Step(run=text), via_quasar=False, rerun=False)
+                self.assertEqual(got.intent, "repair.say_again")
+                self.assertNotIn("ничего не играет", got.text.lower())
+
     def studio_router(self, dimmable=False):
         """The Studio speaker's home: its only light is a plug that switches on and off (the recorded 2026-11-28 case), optionally a dimmable lamp too."""
         states = [dict(state) for state in ha_fixtures.STATES if state["entity_id"] != "light.studio_plug"]
@@ -732,6 +742,16 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         await r.route("M00ZRW3008RAJG", "сделай свет красным")
         await r.route("M10DST310HXNPK", "сделай теплее")
         self.assertEqual(ha.stations, ["M00ZRW3008RAJG", "M10DST310HXNPK"])
+
+    async def test_a_slow_status_read_on_the_quasar_hook_hands_over_instead_of_answering_late(self):
+        class Slow(FakeHa):
+            async def run(self, executor, args, station=None):
+                await asyncio.sleep(5)
+                return "поздно"
+        r = router(ha=Slow())
+        with patch.object(intent_route, "QUASAR_STATUS_BUDGET_S", 0.01):
+            got = await r.route("quasar", "какие кондиционеры включены", phase="pre", via_quasar=True)
+        self.assertEqual(got.kind, "none")
 
     async def test_degrees_are_the_ac_and_never_the_volume(self):
         ha = FakeHa()

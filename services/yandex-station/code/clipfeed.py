@@ -46,7 +46,8 @@ from pathlib import Path
 import clipbot
 import cliptruth
 import dialogstore
-import ha_action_log
+import ha_client
+import ha_logbook
 import session_links
 import trace_view
 import voiceclips
@@ -54,7 +55,7 @@ import voiceclips
 LOG = logging.getLogger("aisis.clipfeed")
 
 POLL_S = 3
-SETTLE_S = 35              # a sent clip waits until voiceclips.link_dialogs can attach its dialog (it needs 30 s)
+SETTLE_S = 35              # a sent clip waits until voiceclips.link_dialogs can attach its dialog (it needs 30 s, and up to voiceclips.OPEN_WAIT_S while a dialog is open)
 REJECTED_SETTLE_S = 2      # rejected clips have no dialog to wait for
 RETRY_FAILED_S = 300      # a clip whose send kept failing is tried again this often, without end
 MAX_ATTEMPTS = 3
@@ -358,12 +359,10 @@ def processing_lines(conn: sqlite3.Connection, clip: dict, end: float, dialog: d
         mine = calls_of_clip(clip, sibling_clips(conn, clip, end), trace_view.traces_of_clip(clip, traces, end))
         lines = trace_caption_lines(clip, mine, dialog, end) + evidence_caption_lines(evidence, mine)
         if clip["status"] == "sent" and (clip.get("transcript") or "").strip():
-            # What ha-cli verified for the phrase (the quasar layer's own Home Assistant calls are not in the adapter's trace; the
-            # adapter's calls are, by journal id) and how Home Assistant was doing meanwhile. A window a next phrase closed ends there:
-            # what ha-cli journals after it is that phrase's own action.
-            known = {call["aid"] for trace in mine for call in trace.get("calls") or [] if call.get("aid")}
+            # Home Assistant's own record of what AISIS did in the phrase's window (the quasar layer's direct calls are not in the
+            # adapter's trace). A window a next phrase closed ends there: what Home Assistant logs after it is that phrase's own action.
             closed = end - clip["ts"] < trace_view.EVIDENCE_OPEN_S
-            lines += ha_action_log.window_lines(clip["ts"] - trace_view.MATCH_BEFORE_S, end if closed else end + trace_view.MATCH_AFTER_S, known)
+            lines += ha_logbook.lines(ha_client.default(), clip["ts"] - trace_view.MATCH_BEFORE_S, end if closed else end + trace_view.MATCH_AFTER_S)
         return lines
     except Exception as exc:
         LOG.warning("clip_feed_diag_failed clip=%s class=%s", clip["id"], type(exc).__name__)
@@ -560,8 +559,9 @@ class Feed:
                 self._set_state(conn, "since", since)
             waiting = self._waiting(conn, since, now)
             if any(c["status"] == "sent" and not c["dialog_id"] for c in waiting):
-                voiceclips.link_dialogs(self.db)  # only when there is something to attach; it is a write
-                waiting = self._waiting(conn, since, now)
+                deferred: set[str] = set()   # clips waiting for the «ended» line of an open dialog: posted unlinked they would read «диалог не найден»
+                voiceclips.link_dialogs(self.db, deferred)  # only when there is something to attach; it is a write
+                waiting = [c for c in self._waiting(conn, since, now) if c["id"] not in deferred]
             sent = 0
             eligible = []
             for clip in waiting:

@@ -141,12 +141,7 @@ class AdapterRoutingTests(unittest.TestCase):
                 sent.append(payload)
 
         async def turn():
-            try:
-                await self.adapter._process_turn(Socket(), {"metadata": {"stationId": "a"}, "text": text})
-            finally:  # each reply runs in its own loop, so a session opened in it must not outlive it
-                session, self.adapter.hacli_session = self.adapter.hacli_session, None
-                if session is not None:
-                    await session.close()
+            await self.adapter._process_turn(Socket(), {"metadata": {"stationId": "a"}, "text": text})
 
         asyncio.run(turn())
         return sent[0]["data"]["text"]

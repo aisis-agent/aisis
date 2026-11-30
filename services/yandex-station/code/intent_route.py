@@ -65,6 +65,7 @@ WEEKDAYS = ("понедельник", "вторник", "среда", "четв�
 ADAPTER_EXECUTORS = frozenset(("clock.say", "clock.date", "dialog.repeat_last", "timer.start", "timer.cancel",
                                "timer.remaining", "alarm.set", "alarm.cancel", "reminder.cancel", "ha.climate", "ha.climate_delta", "ha.climate_off",
                                "ha.light_color", "ha.light_brightness", "ha.climate_status", "skill.math", "skill.weather", "skill.capabilities"))
+QUASAR_STATUS_BUDGET_S = 0.2   # the quasar overlay gives the hook 250 ms (adapter.intent_decide); the status read must fit or hand over
 TIMER_PREFIXES = ("timer.", "alarm.", "reminder.")   # the executors that need the TimerBook
 VOLUME_EXECUTORS = frozenset(("speaker.volume", "speaker.volume_delta"))
 FALLBACK_BAND = -1             # intents with priority below zero are the catch-alls: they read what the skills left
@@ -165,7 +166,7 @@ class IntentRouter:
     extra_dict_mode: str = "off"        # AISIS_EXTRA_DICT: off | shadow (log the extra confusables' candidates) | on (the engine decides with them)
     status_bare: str = "shadow"         # AISIS_STATUS_BARE: shadow (traced, declined; anything but `on`) | on: «кондиционер на втором этаже» alone is answered with the status
     clarify_mode: str = "on"            # AISIS_CLARIFY: on (a phrase nobody read gets the likeliest actions as a question) | off (only the line that says what was heard)
-    home: clarify.Home | None = None    # the catalog and the one service call of a clarification option (clarify.HaHome over the adapter's ha-cli access)
+    home: clarify.Home | None = None    # the catalog and the one service call of a clarification option (clarify.HaHome over the adapter's Home Assistant client)
     capabilities: capabilities.Capabilities | None = field(default=None, init=False)
     correction: correction.Correction | None = field(default=None, init=False)
     clarifier: clarify.Clarifier | None = field(default=None, init=False)
@@ -523,7 +524,7 @@ class IntentRouter:
         if step.call is not None:
             try:
                 done = await self.clarifier.home.act(step.call)
-            except Exception as err:   # ha-cli unreachable: said, never silently dropped
+            except Exception as err:   # Home Assistant unreachable: said, never silently dropped
                 LOG.warning("clarify_act_failed class=%s", type(err).__name__)
                 utterance_trace.error("clarify act: " + type(err).__name__)
                 done = clarify.ACT_FAILED
@@ -531,7 +532,7 @@ class IntentRouter:
         phrase = step.run
         decision = self.classify(phrase, fallback=False)
         if decision is not None and decision.tier in ("execute", "query") and not decision.fuzzy \
-                and self.executable(decision, via_quasar=via_quasar, station=station):
+                and not self._is_media_key(decision) and self.executable(decision, via_quasar=via_quasar, station=station):
             route = await self._run_decision(station, phrase, decision, via_quasar)
             if route.kind == "reply":
                 lead = correction.DONE_TEXT.format(phrase=correction.shown(phrase))
@@ -544,9 +545,15 @@ class IntentRouter:
                      source="correction")
 
     # ── proactive clarification (clarify.py, #307) ──────────────────────────
+    @staticmethod
+    def _is_media_key(decision: Decision) -> bool:
+        """A media key is pressed by the quasar container; the speaker's own turn only answers «ничего не играет» for one that reached it. A
+        question or a repeated reading («Хорошо, дальше.») must never end in that answer: nothing was pressed, whatever is playing."""
+        return (decision.action or {}).get("executor") == "media.key"
+
     def _runs_here(self, decision: Decision, station: str) -> bool:
         """The speaker's own turn can run the decision itself (a clarification option must be one a «да» really does)."""
-        return self.executable(decision, via_quasar=False, station=station)
+        return not self._is_media_key(decision) and self.executable(decision, via_quasar=False, station=station)
 
     def _engine(self) -> correction.Correction | None:
         """The dialog engine; a clarification needs one even when AISIS_CORRECTION is off (then it never consults a second opinion)."""
@@ -610,7 +617,7 @@ class IntentRouter:
             return Route("reply", named.unavailable, intent="clarify.unavailable", source="correction")
         try:
             done = await self.clarifier.home.act(named.call)
-        except Exception as err:   # ha-cli unreachable: said, never silently dropped
+        except Exception as err:   # Home Assistant unreachable: said, never silently dropped
             LOG.warning("clarify_act_failed class=%s", type(err).__name__)
             utterance_trace.error("clarify act: " + type(err).__name__)
             done = clarify.ACT_FAILED
@@ -780,7 +787,16 @@ class IntentRouter:
             return Route("dialog_end", intent=intent, source="grammar")
         if executor == "media.key":
             return Route("reply", NOTHING_PLAYING, intent=intent, source="grammar")
-        text = await self._adapter_executor(station, decision, executor, args)
+        if via_quasar and executor == "ha.climate_status":
+            # Read-only, so giving up is safe: past the overlay's 250 ms the hook has already answered `none`, and the quasar layer's own
+            # answer must not be followed by a late second one.
+            try:
+                text = await asyncio.wait_for(self._adapter_executor(station, decision, executor, args), QUASAR_STATUS_BUDGET_S)
+            except asyncio.TimeoutError:
+                utterance_trace.note(reply_why="ha_status_over_hook_budget")
+                return NONE
+        else:
+            text = await self._adapter_executor(station, decision, executor, args)
         if text is None:
             return NONE
         return Route("reply", text, intent=intent, source="skill" if intent.startswith("skill.") else "grammar")

@@ -194,27 +194,33 @@ def _asks(actions_json, transcript) -> bool:
 
 MAX_DIALOG_S = 6 * 3600      # a dialog longer than this is not looked for: it bounds the range scan of the ts_start index
 UNLINKED = 1e9               # the price of leaving a clip with no dialog in the in-order matching: any real distance is cheaper
+SETTLE_S = 30                # a clip is linked only once it is this old (the dialog row has settled); younger ones only take part in the matching
+OPEN_WAIT_S = 300            # a clip that could belong to a dialog still being answered waits this long for the dialog's «ended» line
+# The end a dialog holds a clip to: its «ended» line plus a 15 s tail. A dialog with no «ended» line (a restart of the quasar container cut it, or
+# it is still being answered) has no end to hold a clip by: it is taken to last until the next dialog of its station starts, one hour at most, so
+# that it does not collect the clips of the dialogs that came after it, and it gets no tail (it is replaced, not ended).
+DIALOG_END = ("COALESCE(d.ts_end+15, MIN(d.ts_start+3600, COALESCE((SELECT MIN(n.ts_start) FROM dialogs n WHERE n.kind=d.kind "
+              "AND n.station IS d.station AND n.ts_start>d.ts_start), d.ts_start+3600)))")
 # Both bounds are on ts_start itself, so the dialogs_ts index answers the range; the end of the dialog only filters what it returned.
-DIALOGS_AROUND = ("SELECT id, station, ts_start, actions, COALESCE(ts_end, ts_start+3600) FROM dialogs WHERE kind=? AND ts_start BETWEEN ? AND ? "
-                  "AND ?<=COALESCE(ts_end, ts_start+3600)+15")
+# Columns: id, station, ts_start, actions, ts_end (None: the dialog has no «ended» line).
+DIALOGS_AROUND = ("SELECT d.id, d.station, d.ts_start, d.actions, d.ts_end FROM dialogs d WHERE d.kind=? AND d.ts_start BETWEEN ? AND ? "
+                  "AND ?<=" + DIALOG_END)
 
 
 def _dialogs_around(conn: sqlite3.Connection, kind: str, ts: float) -> list[tuple]:
     return conn.execute(DIALOGS_AROUND, (kind, ts - MAX_DIALOG_S, ts + 5, ts)).fetchall()
 
 
-def _in_order(clips: list[tuple], dialogs: dict[str, tuple], fits: dict[str, set[str]]) -> dict[str, str]:
-    """One recording to one dialog, in the order they happened: clip id -> dialog id for `clips` [(id, ts, station)] and the candidate `dialogs`
-    {id: (station, ts_start)}; `fits[clip id]` are the dialog ids that may hold the clip. Two identical commands seconds apart with delayed audio
+def _in_order(clips: list[tuple[str, float]], dialogs: dict[str, float], fits: dict[str, set[str]]) -> dict[str, str]:
+    """One recording to one dialog, in the order they happened: clip id -> dialog id for `clips` [(id, ts)] and the candidate `dialogs`
+    {id: ts_start}; `fits[clip id]` are the dialog ids that may hold the clip. Two identical commands seconds apart with delayed audio
     would each pick the nearer, later dialog; matching the sorted clips to the sorted dialogs without crossing gives the first the first. The cost
-    is the distance in time, a station other than the dialog's costing a little more (a preference: dialogs imported from the quasar log all carry
-    the default station). Clips with no feasible dialog stay unlinked."""
+    is the distance in time. Clips with no feasible dialog stay unlinked."""
     clips = sorted(clips, key=lambda c: c[1])
-    ordered = sorted(dialogs, key=lambda d: dialogs[d][1])
+    ordered = sorted(dialogs, key=lambda d: dialogs[d])
 
     def cost(clip, dialog_id):
-        station, started = dialogs[dialog_id]
-        return abs(started - clip[1]) + (0.5 if clip[2] is not None and station != clip[2] else 0.0)
+        return abs(dialogs[dialog_id] - clip[1])
 
     rows, cols = len(clips), len(ordered)
     best = [[0.0] * (cols + 1) for _ in range(rows + 1)]
@@ -237,17 +243,37 @@ def _in_order(clips: list[tuple], dialogs: dict[str, tuple], fits: dict[str, set
     return links
 
 
-def link_dialogs(db_path: str) -> int:
-    """Attach unlinked clips (older than 30 s, so the dialog row has settled) to the dialog whose window holds them.
-    A clip the gateway cut belongs to a voice dialog (the latest one that started before it). One the speaker recognised on
-    the device (trigger `spotter`) belongs to the text dialog that asked the same words, one recording to one dialog and in the
-    order they happened (`_in_order`), preferring one of its own station (a command the device ran alone stays unlinked rather than
-    join a neighbour's dialog): commands are said in quick succession and carry no wake word, so «the latest» would hand the first one
-    to the second's dialog, and with delayed audio so would «the nearest». A dialog another recording already holds is not offered again."""
+def _match_spotters(group: list[tuple[str, float, str | None]], dialogs: dict[str, tuple[str | None, float]],
+                    fits: dict[str, set[str]]) -> dict[str, str]:
+    """`_in_order` for the clips [(id, ts, station)] of one command and the dialogs {id: (station, ts_start)} offered to them. The station is a
+    preference, not a filter (dialogs imported from the quasar log all carry the default station), and a preference must not be paid for with
+    the order: a clip of a known station is matched first to the dialogs of that station alone, the rest then take what is left."""
+    links: dict[str, str] = {}
+    for station in {c[2] for c in group if c[2] is not None}:
+        own = {d: started for d, (dialog_station, started) in dialogs.items() if dialog_station == station}
+        links.update(_in_order([(c[0], c[1]) for c in group if c[2] == station], own, fits))
+    taken = set(links.values())
+    rest = {d: started for d, (_, started) in dialogs.items() if d not in taken}
+    links.update(_in_order([(c[0], c[1]) for c in group if c[0] not in links], rest, fits))
+    return links
+
+
+def link_dialogs(db_path: str, deferred: set[str] | None = None) -> int:
+    """Attach unlinked clips (older than SETTLE_S, so the dialog row has settled) to the dialog whose window holds them.
+    A clip the gateway cut belongs to a voice dialog (the one running at its cut). One the speaker recognised on the device (trigger
+    `spotter`) belongs to the text dialog that asked the same words, one recording to one dialog and in the order they happened
+    (`_match_spotters`), preferring one of its own station (a command the device ran alone stays unlinked rather than join a neighbour's
+    dialog): commands are said in quick succession and carry no wake word, so «the latest» would hand the first one to the second's dialog,
+    and with delayed audio so would «the nearest». The order is only known among the recordings that are present, and the linkers run
+    whenever a clip is waiting (the feed every few seconds, every dashboard page), not once for a whole burst: the younger recordings of the
+    same command take part in the matching though they are not linked yet, so the first one does not take the second's dialog. A dialog
+    another recording already holds is not offered again. A voice clip that could belong to a dialog still being answered waits for its
+    «ended» line (OPEN_WAIT_S): its id is added to `deferred` when given, so that the clip feed does not post it unlinked meanwhile."""
     conn = connect(db_path)
     try:
-        clips = conn.execute("SELECT id, ts, trigger, station, transcript FROM voice_clips WHERE dialog_id IS NULL AND ts<? ORDER BY ts",
-                             (time.time() - 30,)).fetchall()
+        now = time.time()
+        settled = now - SETTLE_S
+        clips = conn.execute("SELECT id, ts, trigger, station, transcript FROM voice_clips WHERE dialog_id IS NULL ORDER BY ts").fetchall()
         linked = 0
         spotter = {}   # words -> [(clip id, ts, station)], and the candidate dialogs of those clips
         dialogs: dict[str, tuple] = {}
@@ -260,14 +286,24 @@ def link_dialogs(db_path: str) -> int:
                     fits[clip_id] = {d[0] for d in found}
                     dialogs.update({d[0]: (d[1], d[2]) for d in found})
                 continue
+            if ts >= settled:
+                continue
             voice = _dialogs_around(conn, "voice", ts)
             if voice:
                 # The dialog running when the clip was cut: the latest that started at or before it and had not ended. Failing that the
                 # nearest dialog to start up to 5 s AFTER the clip (its «started» line can trail the first clip), and only then one that
                 # ended within the 15 s tail. Otherwise the next dialog's lead window, overlapping the one still open, took the clip of the
                 # open one (2026-11-27 18:24, «Червоный, это какой?»), and a dialog that had just ended took the wake word of the next.
-                running = [d for d in voice if d[2] <= ts <= d[4]]
+                # A dialog with no «ended» line is either still being answered or never ended, and nothing in the archive tells which. When
+                # the clip could as well belong to another dialog (one that covers its cut, or one that starts after it) it waits for that
+                # «ended» line (the answer is then known) for OPEN_WAIT_S; after that the dialog counts as never ended and is not taken to be
+                # running, or it would hold the first clip of the dialog after it. Alone, it is the only dialog the clip can belong to.
+                running = [d for d in voice if d[4] is not None and d[2] <= ts <= d[4]]
                 upcoming = [d for d in voice if d[2] > ts]
+                if (running or upcoming) and any(d[4] is None and d[2] <= ts for d in voice) and now - ts < OPEN_WAIT_S:
+                    if deferred is not None:
+                        deferred.add(clip_id)
+                    continue
                 best = max(running, key=lambda d: d[2]) if running else min(upcoming, key=lambda d: d[2]) if upcoming else max(voice, key=lambda d: d[2])
                 # Conditional: another linker (the feed, a dashboard request) may have linked this clip since the SELECT.
                 linked += conn.execute("UPDATE voice_clips SET dialog_id=? WHERE id=? AND dialog_id IS NULL", (best[0], clip_id)).rowcount
@@ -276,10 +312,12 @@ def link_dialogs(db_path: str) -> int:
                 "SELECT dialog_id FROM voice_clips WHERE trigger=? AND dialog_id IS NOT NULL AND ts BETWEEN ? AND ?",
                 (SPOTTER_TRIGGER, min(c[1] for group in spotter.values() for c in group) - MAX_DIALOG_S,
                  max(c[1] for group in spotter.values() for c in group) + MAX_DIALOG_S))}
+            ready = {c[0] for group in spotter.values() for c in group if c[1] < settled}   # a younger recording only holds its place in the order
             for group in spotter.values():
                 offered = {d: dialogs[d] for d in {d for c in group for d in fits[c[0]]} - held}
-                for clip_id, dialog_id in _in_order(group, offered, fits).items():
-                    linked += conn.execute("UPDATE voice_clips SET dialog_id=? WHERE id=? AND dialog_id IS NULL", (dialog_id, clip_id)).rowcount
+                for clip_id, dialog_id in _match_spotters(group, offered, fits).items():
+                    if clip_id in ready:
+                        linked += conn.execute("UPDATE voice_clips SET dialog_id=? WHERE id=? AND dialog_id IS NULL", (dialog_id, clip_id)).rowcount
         conn.commit()
         return linked
     except sqlite3.OperationalError as exc:

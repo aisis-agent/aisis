@@ -4,11 +4,13 @@ repeat request is never spoken. The incident is the recorded one (traces 125/126
 television playing."""
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 from unittest.mock import AsyncMock
 
 from aiohttp.test_utils import TestClient, TestServer
 
+import ha_client
 import ha_fakes
 from adapter import Adapter
 from test_correction import Clock, FakeCore
@@ -32,26 +34,22 @@ class ClarifyCase(unittest.IsolatedAsyncioTestCase):
         self.fake = ha_fakes.FakeHomeAssistant(home())
         self.addCleanup(self.fake.close)
         self.env = {"AISIS_ALLOWED_STATIONS": "st1", "AISIS_STATE_DB": self.dir.name + "/adapter.sqlite3", "AISIS_MEMORY": "0",
-                    "AISIS_UTTERANCE_TRACE": "off", "AISIS_CHATGPT_COMMAND": "[]", "AISIS_ADAPTER_TOKEN": "test-only-token",
-                    "AISIS_HACLI_URL": self.fake.url}
+                    "AISIS_UTTERANCE_TRACE": "off", "AISIS_CHATGPT_COMMAND": "[]", "AISIS_ADAPTER_TOKEN": "test-only-token"}
+        self.store = ha_client.Store(Path(self.dir.name) / "connection.json")
+        self.store.save(ha_client.Connection(self.fake.url, "long_lived", "llat"))
         patcher = mock.patch("correction.import_core", return_value=FakeCore())
         patcher.start()
         self.addCleanup(patcher.stop)
 
     async def adapter(self, brain="Повтори?", **extra):
         adapter = Adapter({**self.env, **extra})
+        adapter.ha_client = ha_client.HaClient(self.store, discover_fn=lambda **_: [])
         adapter.turn = AsyncMock(return_value=brain)
         adapter.start = AsyncMock()
         adapter.close = AsyncMock()
         self.clock = Clock()
         adapter.intents.monotonic = self.clock
-        self.addAsyncCleanup(self.close_session, adapter)
         return adapter
-
-    @staticmethod
-    async def close_session(adapter):
-        if adapter.hacli_session is not None:
-            await adapter.hacli_session.close()
 
     async def spoken(self, adapter, text):
         ws = AsyncMock()
@@ -61,8 +59,12 @@ class ClarifyCase(unittest.IsolatedAsyncioTestCase):
         reply = ws.send_json.await_args.args[0]["data"]
         return reply["text"], reply["shouldListen"]
 
+    def service_calls(self):
+        """The service calls Home Assistant received (the client calls them over its websocket): (path, body)."""
+        return [(path, body) for kind, path, body in self.fake.requests if kind == "WS" and path.startswith("/api/services/")]
+
     def paused_calls(self):
-        return [call for call in self.fake.calls() if call[0].endswith("/media_pause")]
+        return [call for call in self.service_calls() if call[0].endswith("/media_pause")]
 
 
 class IncidentTests(ClarifyCase):
@@ -102,6 +104,22 @@ class IncidentTests(ClarifyCase):
         self.assertNotIn("телевизор", said.lower())
         self.assertNotIn("повтор", said.lower())
 
+    async def test_a_misheard_media_key_is_not_offered_because_a_yes_to_it_would_press_nothing(self):
+        """The turn answers a media key only with «ничего не играет» (the container presses it), so «Вы имели в виду «дальше»?» would end in a
+        «да» that does nothing while the TV plays. The TV's own pause stays the one question for the recorded incident."""
+        for heard in ("далше", "назат", "продолжыть"):
+            with self.subTest(heard=heard):
+                adapter = await self.adapter()
+                said, _ = await self.spoken(adapter, heard)
+                self.assertNotIn("имели в виду", said)
+                self.assertNotIn("Продолжить?", said)
+                self.assertEqual(await adapter.intents.clarifier.options("st1", heard, floor=0.5), [])
+                said, _ = await self.spoken(adapter, "да")
+                self.assertNotIn("ничего не играет", said.lower())
+        adapter = await self.adapter()
+        said, _ = await self.spoken(adapter, "Ставьте их на паузу.")
+        self.assertEqual(said, "Поставить телевизор на паузу?")
+
 
 class UnknownDeviceTests(ClarifyCase):
     """The recorded one (2026-11-29, 01:59): «Выключи ультралампу.» after «Включи ультра лампу.» worked. The quasar layer did not match the glued
@@ -112,7 +130,7 @@ class UnknownDeviceTests(ClarifyCase):
         self.fake.states["light.studio_ultra_lamp"] = ha_fakes.entity("light.studio_ultra_lamp", "on", friendly_name="Ультра лампа")
 
     def off_calls(self):
-        return [call for call in self.fake.calls() if call[0].endswith("/turn_off")]
+        return [call for call in self.service_calls() if call[0].endswith("/turn_off")]
 
     async def test_a_device_name_glued_together_runs_the_lamp_it_names(self):
         adapter = await self.adapter()
@@ -141,7 +159,7 @@ class BareVerbTests(ClarifyCase):
     """A bare «выключи» names what is on instead of asking «Что именно?» (ticket #318); nothing runs without a spoken yes."""
 
     def off_calls(self):
-        return [call for call in self.fake.calls() if call[0].endswith("/turn_off")]
+        return [call for call in self.service_calls() if call[0].endswith("/turn_off")]
 
     async def test_a_bare_off_with_one_lamp_on_asks_to_switch_that_lamp_off(self):
         adapter = await self.adapter()
@@ -216,7 +234,7 @@ class NothingToOfferTests(ClarifyCase):
         self.assertEqual(said, "Прозвучало «Ставьте их на паузу», но что сделать, не ясно.")
         self.assertFalse(listen)
         self.assertEqual(adapter.intents.correction, None)       # no dialog engine was even built
-        self.assertEqual(self.fake.calls("/api/states"), [])      # and Home Assistant was not read for it
+        self.assertEqual([r for r in self.fake.requests if r[0] == "GET" and r[1].startswith("/api/states")], [])      # and Home Assistant was not read for it
 
     async def test_an_emergency_phrase_is_never_turned_into_a_question(self):
         adapter = await self.adapter()
@@ -238,7 +256,7 @@ class NamedLightTests(ClarifyCase):
         self.fake.states["switch.studio_ultra_lamp"] = ha_fakes.entity("switch.studio_ultra_lamp", "on", friendly_name="Ультра лампа")
 
     def switched(self):
-        return [call for call in self.fake.calls() if "/turn_o" in call[0]]
+        return [call for call in self.service_calls() if "/turn_o" in call[0]]
 
     async def test_every_spelling_of_the_name_runs_the_one_lamp_it_names(self):
         for text in ("Выключи ультралампу.", "выключи ультра лампу", "Выключи ультра-лампу.", "ВЫКЛЮЧИ УЛЬТРА ЛАМПУ", "Алиса, выключи ультралампочку",
@@ -358,7 +376,7 @@ class GarbageRunsNothingTests(ClarifyCase):
             with self.subTest(text=text):
                 adapter = await self.adapter()
                 await self.spoken(adapter, text)
-                self.assertEqual(self.fake.calls(), [])
+                self.assertEqual(self.service_calls(), [])
 
     async def test_a_noise_word_after_a_clarifying_question_calls_nothing_either(self):
         for first in ("Включить.", "Выключить.", "Ставьте их на паузу."):
@@ -367,7 +385,7 @@ class GarbageRunsNothingTests(ClarifyCase):
                     adapter = await self.adapter()
                     await self.spoken(adapter, first)
                     await self.spoken(adapter, answer)
-                    self.assertEqual(self.fake.calls(), [])
+                    self.assertEqual(self.service_calls(), [])
 
 
 if __name__ == "__main__":

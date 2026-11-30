@@ -9,7 +9,6 @@ from unittest import mock
 import clipfeed
 import cliptruth
 import dialogstore
-import ha_action_log
 import session_links
 import voiceclips
 
@@ -159,9 +158,9 @@ class FeedPosts(unittest.TestCase):
         self.addCleanup(env.stop)
         self.addCleanup(setattr, session_links, "_cache", None)
         session_links._cache = None
-        journal = mock.patch.object(ha_action_log, "JOURNAL_PATH", os.path.join(self.tmp.name, "no-ha-actions.jsonl"))
-        journal.start()        # the live journal of this host must not add «HA» lines to the captions asserted here
-        self.addCleanup(journal.stop)
+        logbook = mock.patch.object(clipfeed.ha_logbook, "lines", return_value=[])
+        logbook.start()        # the live Home Assistant of this host must not add «Home Assistant» lines to the captions asserted here
+        self.addCleanup(logbook.stop)
         self.now = time.time()
         conn = dialogstore.init_db(self.db)
         conn.execute("INSERT INTO dialogs(id,station,kind,src,ts_start,ts_end,status,heard,answered,actions) VALUES(?,?,?,?,?,?,?,?,?,?)",
@@ -210,6 +209,27 @@ class FeedPosts(unittest.TestCase):
             self.assertIn(needle, caption)
         self.assertEqual(caption.count("/session/"), 1)
 
+    def test_a_clip_whose_dialog_is_still_being_answered_is_not_posted_unlinked(self):
+        """The linker holds a clip back for the «ended» line of a dialog still open when an empty websocket-recycle dialog follows the clip; the
+        feed must hold it too, since a post is final and an unlinked one reads «диалог не найден» for a question that was answered."""
+        conn = dialogstore.init_db(self.db)
+        for dialog_id, start, end in (("11111111-1111-4111-8111-111111111111", self.now - 46, None),
+                                      ("22222222-2222-4222-8222-222222222222", self.now - 41, self.now - 41)):
+            conn.execute("INSERT INTO dialogs(id,station,kind,src,ts_start,ts_end,status,heard,answered,actions) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                         (dialog_id, "M00ZRW3008RAJG", "voice", "docker:x", start, end, "serverFinished", "[]", "[]", "[]"))
+        conn.commit()
+        request = self.archive(self.now - 45, status="sent", transcript="Включи свет.")
+        feed = self.feed()
+        self.assertEqual(feed.tick(), 0)                  # 45 s old, past the feed's 35 s, but the dialog it belongs to has not ended
+        self.assertNotIn(request, self.ledger())
+        conn.execute("UPDATE dialogs SET ts_end=? WHERE id='11111111-1111-4111-8111-111111111111'", (self.now - 20,))
+        conn.commit()
+        conn.close()
+        self.assertEqual(feed.tick(), 1)
+        self.assertEqual(self.ledger()[request][0], "sent")
+        self.assertIn("/session/11111111-1111-4111-8111-111111111111", self.sent[0])
+        self.assertNotIn("диалог не найден", self.sent[0])
+
     def test_a_noise_clip_without_a_dialog_links_the_clip_page(self):
         noise = self.archive(self.now - 10, status="gate", reason="short")
         self.assertEqual(self.feed().tick(), 1)
@@ -232,12 +252,10 @@ class FeedPosts(unittest.TestCase):
                       % time.strftime("%H:%M:%S", time.localtime(acted_at))))
         conn.commit()
         conn.close()
-        ha_action_log.Journal(ha_action_log.JOURNAL_PATH).write(
-            {"v": 1, "kind": "action", "ts": acted_at, "id": "a-lamp", "service": "light.turn_on", "entities": ["light.studio_ultra_lamp"],
-             "expect": "turn_on", "before": {"light.studio_ultra_lamp": "off"}, "call": {"status": 200, "ms": 40},
-             "verify": {"result": "ok", "reason": "state_matched", "attempts": 1, "ms": 900, "after": {"light.studio_ultra_lamp": "on"}},
-             "reply": {"status": 200, "why": "verified_state"}, "ms": 950})
-        self.assertEqual(self.feed().tick(), 1)          # only the first phrase has settled; the second is 24 s old
+        # Home Assistant's logbook has the lamp entry at acted_at: a result window that runs over the next phrase would print it.
+        logbook = lambda _client, start, end: [(5, "Home Assistant: лампа включена")] if start <= acted_at <= end else []
+        with mock.patch.object(clipfeed.ha_logbook, "lines", side_effect=logbook):
+            self.assertEqual(self.feed().tick(), 1)      # only the first phrase has settled; the second is 24 s old
         (caption,) = self.sent
         self.assertIn("«Пальцы.»", caption)
         self.assertNotIn("выполнено", caption)           # the first phrase did nothing: the lamp was the second phrase's
