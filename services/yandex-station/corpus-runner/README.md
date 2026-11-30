@@ -64,7 +64,7 @@ comes from the enclosing 0700 directory, not from changing hash-relevant modes.
   "fixtures": [{"name": "intents-ru.jsonl", "sha256": "<64 hex>", "bytes": 50661, "mode": 420}],
   "adapter_layer": {
     "schema": "aisis-adapter-layer-source/v1",
-    "source_repo": "https://github.com/alex-mextner/aisis",
+    "source_repo": "https://github.com/aisis-agent/aisis",
     "source_commit": "<ADAPTER_REVISION[source_commit] in offloaded_corpus.py>",
     "source_tree": "<ADAPTER_REVISION[source_tree] in offloaded_corpus.py>",
     "files": [{"repo_path": "services/yandex-station/code/intent_grammar/__init__.py", "archive_path": "verification/adapter/intent_grammar/__init__.py", "sha256": "<64 hex>", "bytes": 322, "mode": 420, "git_blob": "<40 hex>"}]

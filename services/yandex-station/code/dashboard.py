@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Control center: SPA on :8781. /events.json + /api/* backend, no secrets in frontend."""
-import re, subprocess, html, json, time, os, urllib.request, threading, http.client
+import ipaddress, re, subprocess, html, json, time, os, urllib.request, threading, http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
 import dialogstore
@@ -26,12 +26,28 @@ import dashboard_dicts
 VERSION = "2.0.0"
 STARTED = time.time()
 PORT = int(os.environ.get("AISIS_DASHBOARD_PORT") or 8781)
+BIND = os.environ.get("AISIS_DASHBOARD_BIND") or "0.0.0.0"
+# Who may open the dashboard (session pages with what the speakers heard, the settings): this host, the tailnet, and the
+# comma separated IPs or CIDRs of AISIS_DASHBOARD_ALLOWED. Any other LAN device is answered 403 (#218).
+ALLOWED_NETS = [ipaddress.ip_network(part.strip(), strict=False) for part in
+                ("127.0.0.0/8,::1/128,100.64.0.0/10," + os.environ.get("AISIS_DASHBOARD_ALLOWED", "")).split(",") if part.strip()]
+
+
+def client_allowed(address):
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    ip = ip.ipv4_mapped or ip if isinstance(ip, ipaddress.IPv6Address) else ip
+    return any(ip in net for net in ALLOWED_NETS if net.version == ip.version)
+
+
 QUASAR_API = "http://127.0.0.1:31116"
-DUID = "M00ZRW3008RAJG"
-ADB = "192.168.0.148:5555"
+DUID = os.environ.get("AISIS_DUID", "")   # the speaker's Station id: ~/.config/aisis/addresses.env
+ADB = os.environ.get("AISIS_ADB") or (os.environ["AISIS_SPEAKER_ADDR"] + ":5555" if os.environ.get("AISIS_SPEAKER_ADDR") else "")
 HA_CLIENT = ha_client.HaClient()
 HA_CONNECT = ha_connect.Onboarding(HA_CLIENT)
-HA_ENTITY = "media_player.aisis_speaker_m00zrw3008rajg"
+HA_ENTITY = "media_player.aisis_speaker_test0station01"
 CORPUS_DIR = os.path.expanduser("~/xp/aisis/.worktrees/claude-primary-api/backend/yandex/corpus")
 BLUEGREEN_STATE = os.environ.get("AISIS_BLUEGREEN_STATE") or os.path.expanduser(
     "~/.local/share/aisis/bluegreen-state/state.env")
@@ -790,13 +806,16 @@ def corpus_run():
     _corpus_run.update(t=time.time(), res=res)
     return res
 
-OPENCLAW_URL = "http://192.168.0.56:18789"
+OPENCLAW_URL = os.environ.get("AISIS_OPENCLAW_URL", "")
 OPENCLAW_ENV = os.path.expanduser(
     "~/xp/aisis/.worktrees/claude-primary-api/backend/openclaw/.env")
 
 def wakeword_state():
-    url = "http://192.168.0.148:8780/"
+    url = f"http://{os.environ['AISIS_SPEAKER_ADDR']}:8780/" if os.environ.get("AISIS_SPEAKER_ADDR") else ""
     st = {"url": url, "ok": False}
+    if not url:
+        st["err"] = "AISIS_SPEAKER_ADDR is not set"
+        return st
     try:
         with urllib.request.urlopen(url, timeout=4) as r:
             st.update(ok=r.status == 200, status=r.status)
@@ -904,6 +923,12 @@ def airplay_set_route(body):
     return music_call("airplay_set", changes)
 
 class H(BaseHTTPRequestHandler):
+    def handle(self):
+        if not client_allowed(self.client_address[0]):
+            self.wfile.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            return
+        super().handle()
+
     def _send(self, code, ctype, body, cache="no-store"):
         if isinstance(body, str):
             body = body.encode()
@@ -1255,4 +1280,4 @@ if __name__ == "__main__":
     tv.recover()
     INGESTER = dialogstore.Ingester(on_log=tv.observe)
     INGESTER.start()
-    ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()
+    ThreadingHTTPServer((BIND, PORT), H).serve_forever()

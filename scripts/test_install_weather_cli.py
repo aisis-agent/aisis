@@ -34,9 +34,14 @@ class InstallWeatherCliTest(unittest.TestCase):
             subprocess.run(["git", "-C", str(self.upstream), *args], check=True, capture_output=True,
                            env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull})
         self.checkout = self.home / "xp" / "weather-cli"
+        self.rev = self.git_upstream("rev-parse", "HEAD")
+
+    def git_upstream(self, *args):
+        return subprocess.run(["git", "-C", str(self.upstream), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True,
+                              capture_output=True, text=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}).stdout.strip()
 
     def run_script(self, *args, cwd=None, **extra):
-        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "WEATHER_CLI_REPO": str(self.upstream), **extra}
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "WEATHER_CLI_REPO": str(self.upstream), "WEATHER_CLI_REV": self.rev, **extra}
         return subprocess.run(["bash", str(SCRIPT), *args], env=env, capture_output=True, text=True, cwd=cwd)
 
     def test_fresh_host_gets_checkout_link_and_place_config(self):
@@ -47,6 +52,19 @@ class InstallWeatherCliTest(unittest.TestCase):
         config = json.loads((self.home / ".config/weather-cli/config.json").read_text())
         self.assertEqual(config, {"lat": 44.8, "lon": 20.4, "tz": "Europe/Belgrade"})
         self.assertEqual(self.run_script("--check", WEATHER_LAT="44.8").returncode, 0)
+
+    def test_a_later_upstream_commit_is_not_installed(self):
+        (self.upstream / "bin" / "weather").write_text("#!/bin/sh\necho changed\n")
+        self.git_upstream("commit", "-qam", "later")
+        done = self.run_script()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(subprocess.run([str(self.checkout / "bin" / "weather")], capture_output=True, text=True).stdout, "ok\n")
+
+    def test_an_unknown_revision_fails_and_leaves_no_checkout(self):
+        done = self.run_script(WEATHER_CLI_REV="0" * 40)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("weather_cli_rev_missing", done.stderr)
+        self.assertFalse(self.checkout.exists())
 
     def test_second_run_changes_nothing_and_keeps_an_existing_config(self):
         self.run_script(WEATHER_LAT="44.8", WEATHER_LON="20.4")

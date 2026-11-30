@@ -6,9 +6,9 @@
   ],
   "config_flow": true,
   "dependencies": [],
-  "documentation": "https://github.com/alex-mextner/aisis/tree/main/services/yandex-station/homeassistant",
+  "documentation": "https://github.com/aisis-agent/aisis/tree/main/services/yandex-station/homeassistant",
   "integration_type": "hub",
   "iot_class": "local_polling",
-  "issue_tracker": "https://github.com/alex-mextner/aisis/issues",
+  "issue_tracker": "https://github.com/aisis-agent/aisis/issues",
   "version": "1.0.1"
 }

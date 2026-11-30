@@ -302,28 +302,47 @@ cmd_adopt() {
 # module the new code newly depends on (or calls a new function of) would otherwise be missing or stale at the restart.
 unit_companion_candidates() {
   case $1 in
-    adapter) echo "announcement_cache.py hypothesis_store.py laya_route.py laya_quality.py classifier_journal.py asr_correct.py key_pause.py" ;;
-    stt) echo "second_opinion.py spotter_clips.py voiceclips.py dsp_settings.py extra_dict.py hint_echo.py speech_frontend.py stt_tuning.py tone_guard.py utterance_arbiter.py voice_vocab.py wake_window.py wake_word.py" ;;
+    adapter) echo "announcement_cache.py asr_correct.py calc.py capabilities.py clarify.py classifier_journal.py correction.py dialog_context.py dialogstore.py extra_dict.py fast_tier.py ha_actions.py home_status.py hypothesis_store.py intent_route.py jev.py key_pause.py laya_quality.py laya_route.py led_animation.py memory.py music_airplay.py reply_guard.py timers.py tts_settings.py uniproxy_tts.py user_prompt.py utterance_trace.py voice_skills.py voice_vocab.py wake_word.py" ;;
+    stt) echo "dsp_settings.py extra_dict.py ha_actions.py ha_client.py hint_echo.py home_status.py music_airplay.py second_opinion.py speakerid.py speech_frontend.py spotter_clips.py stt_tuning.py tone_guard.py tvpause.py utterance_arbiter.py utterance_trace.py voice_vocab.py voiceclips.py wake_window.py wake_word.py" ;;
     ha-cli) echo "ha_verify.py ha_action_log.py" ;;
   esac
 }
 
-# unit_imported_companions ENTRY_FILE MODULE.py...: those of the modules that ENTRY_FILE imports, one per line.
+# unit_imported_companions ENTRY_FILE MODULE.py...: those of the modules that ENTRY_FILE imports, directly or through another
+# listed module that sits beside it, one per line.
 unit_imported_companions() {
   python3 - "$@" <<'PY'
 import ast
+import os
 import sys
 import tokenize
-with tokenize.open(sys.argv[1]) as source:
-    tree = ast.parse(source.read())
-imported = set()
-for node in ast.walk(tree):
-    if isinstance(node, ast.Import):
-        imported.update(item.name for item in node.names)
-    elif isinstance(node, ast.ImportFrom) and node.module:
-        imported.add(node.module)
+
+
+def imports_of(path):
+    with tokenize.open(path) as source:
+        tree = ast.parse(source.read())
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found.update(item.name.split(".")[0] for item in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            found.add(node.module.split(".")[0])
+    return found
+
+
+entry = sys.argv[1]
+candidates = {module[:-3] for module in sys.argv[2:]}
+here = os.path.dirname(entry)
+reached = set()
+pending = imports_of(entry) & candidates
+while pending:
+    module = pending.pop()
+    reached.add(module)
+    sibling = os.path.join(here, module + ".py")
+    if os.path.isfile(sibling):
+        pending |= (imports_of(sibling) & candidates) - reached
 for module in sys.argv[2:]:
-    if module[:-3] in imported:
+    if module[:-3] in reached:
         print(module)
 PY
 }

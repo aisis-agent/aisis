@@ -9,6 +9,8 @@
 # Environment:
 #   WEATHER_CLI_DIR    checkout location           (default ~/xp/weather-cli)
 #   WEATHER_CLI_REPO   clone URL                   (default https://github.com/alex-mextner/weather-cli)
+#   WEATHER_CLI_REV    commit installed on a fresh clone (default: the revision this repository was verified against, below);
+#                      an existing checkout is never moved. Bump the default together with the adapter's weather tests.
 #   AISIS_WEATHER_COMMAND
 #                      JSON argv the adapter runs instead of `weather`; --check then checks that command, not the link.
 #   WEATHER_LAT / WEATHER_LON / WEATHER_TZ
@@ -30,6 +32,7 @@ esac
 
 dir="${WEATHER_CLI_DIR:-$HOME/xp/weather-cli}"
 repo="${WEATHER_CLI_REPO:-https://github.com/alex-mextner/weather-cli}"
+rev="${WEATHER_CLI_REV:-d2dff494e7e6a1975df0d7338418187557114a97}"
 link="$HOME/.local/bin/weather"
 # weather-cli ignores a relative XDG_CONFIG_HOME (XDG says absolute only) and reads $HOME/.config, so must this script.
 case "${XDG_CONFIG_HOME:-}" in
@@ -177,7 +180,9 @@ fi
 
 if [ ! -d "$dir/.git" ] && [ ! -x "$dir/bin/weather" ]; then
   mkdir -p "$(dirname "$dir")"
-  git clone --quiet -- "$repo" "$dir"
+  git clone --quiet --no-checkout -- "$repo" "$dir"
+  git -C "$dir" -c advice.detachedHead=false checkout --quiet --detach "$rev" \
+    || { echo "weather_cli_rev_missing: $rev is not in $repo" >&2; rm -rf -- "$dir"; exit 1; }
   echo "cloned $(printf '%s' "$repo" | sed -E 's#^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@#\1#') -> $dir"
 fi
 [ -x "$dir/install.sh" ] || { echo "weather_cli_missing: $dir has no install.sh" >&2; exit 1; }

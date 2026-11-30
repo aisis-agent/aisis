@@ -142,6 +142,14 @@ class InstallerTest(unittest.TestCase):
         self.assertNotIn("aisis-whisper-prompt.service", self.enabled_units())  # oneshot without [Install]
         self.assertEqual(self.run_script("--check").returncode, 0)
 
+    def test_only_installs_one_unit_and_its_dropins_and_nothing_else(self):
+        result = self.run_script("--only", "aisis-station-adapter.service", "--no-start")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        installed = {str(p.relative_to(self.dest)).split("/")[0] for p in self.dest.rglob("*") if p.is_file() and ".wants" not in str(p)}
+        self.assertEqual(installed, {"aisis-station-adapter.service", "aisis-station-adapter.service.d"})
+        self.assertEqual(self.run_script("--only", "aisis-station-adapter.service", "--plan").stdout.count("missing"), 0)
+        self.assertEqual(self.run_script("--only", "no-such.service").returncode, 1)
+
     def test_check_reports_an_enabled_unit_that_is_not_running_until_it_runs(self):
         self.run_script(fail_start="aisis-ha-cli.service")
         result = self.run_script("--check")

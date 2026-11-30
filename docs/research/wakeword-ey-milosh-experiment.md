@@ -19,7 +19,7 @@
 - Новая честная оценка: `~/dev/wakeword/wakebench.py` (воспроизводит
   логику wyoming-openwakeword 2.1.0, опционально фронтенд satellite,
   гейты: тишина, константный выход, replay против логов прода).
-- Дальнейшая работа: aisis spec 140 (alex-mextner/aisis#3) и задачи в
+- Дальнейшая работа: aisis spec 140 (aisis-agent/aisis#3) и задачи в
   vad-cli / stt-cli. Разделы ниже сохранены как история.
 
 Дата обновления: 2026-06-20

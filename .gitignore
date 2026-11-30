@@ -3,3 +3,4 @@
 .env.*
 # Deployment worktrees (install-systemd-units.sh creates .worktrees/deploy-main inside the primary checkout).
 .worktrees/
+.venv/

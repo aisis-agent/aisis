@@ -35,8 +35,8 @@ EVIDENCE = {"source": "spotter", "primary_text": "включи свет", "ms": 
 # the real row of the owner's clip: spotter text, no Whisper, closed by the spotter
 OWNER_CLIP = {"id": "20261119T142227-210b52", "ts": time.time() - 120, "dur": 2.0, "transcript": "включи свет", "status": "sent",
               "reason": None, "trigger": voiceclips.SPOTTER_TRIGGER, "peak": 91, "rms": 8, "voiced_ms": 1500, "silence_ms": 400,
-              "asr_ms": None, "engine": "yandex-spotter", "dialog_id": None, "station": "M00ZRW3008RAJG"}
-SPOTTER_TRACE = {"v": 1, "via": "hook", "station": "M00ZRW3008RAJG", "text": "включи свет", "layer": "none"}
+              "asr_ms": None, "engine": "yandex-spotter", "dialog_id": None, "station": "TEST0STATION01"}
+SPOTTER_TRACE = {"v": 1, "via": "hook", "station": "TEST0STATION01", "text": "включи свет", "layer": "none"}
 
 
 class CorrectionLines(unittest.TestCase):

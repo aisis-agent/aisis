@@ -22,20 +22,20 @@ DIALOG = "ab58437a-07c6-433a-a202-9ccc90402c6f"
 def clip(clip_id, ts, status="sent", transcript="", **extra):
     row = {"id": clip_id, "ts": ts, "dur": 2.4, "voiced_ms": 1900, "silence_ms": 800, "peak": 120, "rms": 40, "asr_ms": 554, "final_ms": 900,
            "engine": "faster-whisper large-v3-turbo (wyoming)", "trigger": "vad", "status": status, "transcript": transcript, "reason": None,
-           "station": "M00ZRW3008RAJG", "floor_rms": 10, "contrast": 2.5, "gain": 14, "truth": None}
+           "station": "TEST0STATION01", "floor_rms": 10, "contrast": 2.5, "gain": 14, "truth": None}
     row.update(extra)
     return row
 
 
 def dialog(**extra):
-    base = {"id": DIALOG, "station": "M00ZRW3008RAJG", "ts": NOW, "status": "serverFinished", "dur": 12.0, "err": "", "raw": ["16:03:37 [INFO] x"],
+    base = {"id": DIALOG, "station": "TEST0STATION01", "ts": NOW, "status": "serverFinished", "dur": 12.0, "err": "", "raw": ["16:03:37 [INFO] x"],
             "turns": [{"role": "event", "kind": "intent", "t": "16:03:37", "text": "Напомню", "res": "Скажи, когда напомнить"},
                       {"role": "assistant", "kind": "speech", "t": "16:03:38", "text": "Скажи, когда напомнить."}]}
     base.update(extra)
     return base
 
 
-TRACE = {"id": 7, "ts": NOW + 9.5, "via": "turn", "station": "M00ZRW3008RAJG", "text": "Напомню, выключить грелку через десять минут.",
+TRACE = {"id": 7, "ts": NOW + 9.5, "via": "turn", "station": "TEST0STATION01", "text": "Напомню, выключить грелку через десять минут.",
          "layer": "grammar", "intent": "reminder.help", "tier": "canned", "priority": 3, "conf": 1.0, "fuzzy": False, "pattern": 0,
          "reply": "Скажи, когда напомнить.", "listen": True, "asked": "clarify", "stages_ms": {"grammar": 1, "route": 3, "total": 5}}
 
@@ -176,7 +176,7 @@ class Rendering(unittest.TestCase):
             self.assertIn(f"id='intent-{intent.id}'", page, intent.id)
         definitions = session_pages.definitions()
         self.assertEqual(set(definitions), {i.id for i in grammar.intents}, "every intent of the bundle has its YAML block")
-        self.assertRegex(page, r"https://github\.com/alex-mextner/aisis/blob/main/services/yandex-station/code/intent_grammar/grammar/ru\.yaml#L\d+")
+        self.assertRegex(page, r"https://github\.com/aisis-agent/aisis/blob/main/services/yandex-station/code/intent_grammar/grammar/ru\.yaml#L\d+")
         self.assertNotIn("Example(", page)
         timer = definitions["timer.set"]
         self.assertTrue(timer["source"].startswith("  - id: timer.set"))
@@ -239,7 +239,7 @@ class Serving(unittest.TestCase):
         self.addCleanup(env.stop)
         conn = dialogstore.init_db(self.db)
         conn.execute("INSERT INTO dialogs(id,station,kind,src,ts_start,ts_end,status,heard,answered) VALUES(?,?,?,?,?,?,?,?,?)",
-                     (DIALOG, "M00ZRW3008RAJG", "voice", "docker:x", NOW - 60, NOW - 40, "serverFinished", '["Напомню"]', '["Скажи"]'))
+                     (DIALOG, "TEST0STATION01", "voice", "docker:x", NOW - 60, NOW - 40, "serverFinished", '["Напомню"]', '["Скажи"]'))
         conn.commit()
         dialogstore.add_trace(self.db, {**TRACE, "ts": NOW - 50, "text": "Напомню"})
         voiceclips.save(self.db, b"\x00\x01" * 8000, 16000, {"ts": NOW - 52, "status": "sent", "transcript": "Напомню", "engine": "e", "trigger": "vad"})

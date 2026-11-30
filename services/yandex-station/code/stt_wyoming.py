@@ -979,7 +979,7 @@ class STTGateway:
         recognition follows at once and the session stays pending."""
         if me is None:
             return False
-        if out.rejected is not None or not out.text.strip() or foreign_enforced(out.speaker):
+        if out.rejected is not None or not out.text.strip():
             if not cuts_held:
                 await self.arbiter.abstain(me)
             return False

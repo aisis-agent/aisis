@@ -90,5 +90,5 @@
     "config_flow.py": "Equivalent early-return branches meet the unchanged cognitive-complexity gate; no selection or error contract change.",
     "manifest.json": "Owned maintenance URLs/codeowner and version 1.0.1."
   },
-  "issue": "https://github.com/alex-mextner/aisis/issues/174"
+  "issue": "https://github.com/aisis-agent/aisis/issues/174"
 }

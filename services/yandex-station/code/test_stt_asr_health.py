@@ -135,7 +135,7 @@ class AsrProbeTest(unittest.TestCase):
 
     def test_a_setting_that_is_not_a_recognizer_failure_is_501(self):
         self.assertEqual(self.probe(env={})[0], 501)                                       # nothing configured
-        status, body, _, _ = self.probe(env={"AISIS_WYOMING_URI": "100.75.131.84:10300"})  # no tcp:// scheme
+        status, body, _, _ = self.probe(env={"AISIS_WYOMING_URI": "100.64.0.1:10300"})  # no tcp:// scheme
         self.assertEqual((status, body), (501, {"error": "bad_uri"}))
 
     def test_live_utterances_make_the_probe_step_aside_with_no_verdict(self):

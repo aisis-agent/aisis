@@ -173,6 +173,8 @@ def hook_route_extras(body: dict[str, Any]) -> dict[str, Any]:
 class Adapter:
     def __init__(self, env: dict[str, str] | None = None):
         self.env = env if env is not None else dict(os.environ)
+        if not self.env.get("AISIS_ADAPTER_TOKEN"):
+            LOG.warning("AISIS_ADAPTER_TOKEN is unset: /processor, /v1/audio/speech and the other adapter endpoints accept any local caller")
         self.allowed = {station.strip() for station in self.env.get("AISIS_ALLOWED_STATIONS", "").split(",") if station.strip()}
         if not self.allowed:
             raise ValueError("AISIS_ALLOWED_STATIONS must contain at least one speaker ID")
@@ -425,7 +427,13 @@ class Adapter:
 
     def authorize(self, request):
         token = self.env.get("AISIS_ADAPTER_TOKEN")
-        if token and not hmac.compare_digest(request.headers.get("Authorization", ""), "Bearer " + token):
+        if not token:
+            return
+        supplied = request.headers.get("Authorization", "")
+        if not supplied and request.path == "/processor":
+            # The quasar processor backend opens this WebSocket from a bare URL and sends no headers: its URL carries the token.
+            supplied = "Bearer " + request.query.get("token", "")
+        if not hmac.compare_digest(supplied, "Bearer " + token):
             raise web.HTTPUnauthorized()
 
     def fish_key(self):
