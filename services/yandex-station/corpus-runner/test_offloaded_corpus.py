@@ -371,6 +371,10 @@ class ActionsEvidenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             gate.check_actions(receipt, other_tree, data)
 
+    def test_pinned_maintained_runner_digests_match_the_files(self):
+        for name in sorted(gate.MAINTAINED_RUNNERS):
+            self.assertEqual(gate.file_digest(HERE / name), gate.FIXTURES[name], name)
+
     def test_only_the_reviewed_workflow_file_is_admitted_whatever_the_manifest_or_receipt_say(self):
         self.assertEqual(gate.file_digest(HERE / "ci" / "corpus.yml"), gate.WORKFLOW_SHA256)
         printing_only = {**self.record, "workflow_sha256": "1" * 64}

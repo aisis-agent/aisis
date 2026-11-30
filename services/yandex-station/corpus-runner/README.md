@@ -10,7 +10,7 @@ This v1 protocol is deliberately tied to the reviewed source-equivalent export:
 25 source/config files, 11 installed package trees and their 13 literal links,
 the unchanged 469-row private corpus and dialog fixture, the maintained runners,
 and the hash-pinned Node 25.9.0 runtime. A separate eight-file maintained adapter
-grammar closure checks the three explicitly identified reminder contracts.
+grammar closure checks the three explicitly identified reminder contracts and the 11 AC contracts.
 The source closure includes `src/backend/negation.ts`, the module the fast-intent
 layer imports to refuse negated phrases (overlay `ha-intents-safety`). It was
 added to the closure rather than folded into `end-dialog.ts`, so the fork keeps one
@@ -143,21 +143,32 @@ shadows and extra non-root source `package.json` or `tsconfig.json` files. This 
 evidence for the declared tested closure, not execution of every module in the
 production image or a claim that the image has no other packages.
 
-### Reminder layer contract
+### Reminder and AC layer contract
 
 The original corpus remains byte-identical at 469 rows, including the three
-reminder `cmd/execute` expectations. The previous direct fast-layer-only runner
-reported 466/469 because that layer deliberately returns `llm/llm` for reminders.
+reminder `cmd/execute` expectations and 11 AC `cmd` expectations (turn-on `climate`,
+setpoint `setpoint:N`). The previous direct fast-layer-only runner reported 466/469
+because that layer deliberately returns `llm/llm` for reminders, and the reminder-bridge
+runner 458/469 once the quasar image carries the `ac-defer-to-adapter` overlay, which hands
+AC turn-on/set phrases to the adapter. The contract is therefore coupled to that overlay: an
+image without it answers those 11 rows `cmd/execute` and fails the gate, so only an image
+built with `ac-defer-to-adapter` gets a receipt now (deploy it after the adapter prerequisites
+named in the overlay README are live).
 The maintained runner now invokes its adjacent checker synchronously, with no
 shell, using the actual absolute `sys.executable` supplied as
 `AISIS_CORPUS_PYTHON` and the fixed `AISIS_CORPUS_ADAPTER_DIR` payload path.
 The isolated stdlib-only child loads the eight hash-bound maintained grammar
 files. It must actually prove `reminder.in`, the original 600/600/7200-second
 slots and note digests, and exactly the `timer.start` action for those three
-exact row hashes. It executes no action. Only after that real proof does the
-Node runner require strict `llm/llm` from the pure fast layer for each of them;
-the remaining 466 rows retain their original fast-layer checks. Missing, changed,
-duplicate or failed checker evidence cannot count as a passing corpus case.
+exact row hashes (schema `aisis-layer-contract/v2`, `cases`). For the 11 AC rows
+(rows 3, 20, 98, 117, 166, 168, 293, 341, 422, 427, 459, each pinned by row and phrase
+sha256 with the original expectation required) the default-phase
+`grammar.decide(text)` (the pre phase abstains, the adapter owns them after the container's own handlers) must return `climate.set`,
+tier `execute`, not fuzzy, confidence 1.0, no parts, with the room slug and setpoint temperature of the pinned
+contract and exactly the `ha.climate` action (`mode` none; `temperature` none for turn-on) (`ac_cases`). It executes no action. Only after
+that real proof does the Node runner require strict `llm/llm` from the pure fast layer for each of those 14 rows
+(and no resolved action; for them the row's own `action` is not compared); the remaining 455 rows retain their original
+fast-layer checks. Missing, changed, duplicate or failed checker evidence cannot count as a passing corpus case.
 
 No precomputed pass sidecar is accepted. The native result records the actual
 CPython implementation, version, absolute executable and binary SHA256 used for

@@ -96,8 +96,9 @@ python3 -m unittest discover -s . -p "test_*.py"
 
 Deploy like the other overlays: prebuild one immutable image with `--overlay $OVERLAY`, collect its corpus receipt, then
 `../../bluegreen/deploy.sh deploy --image "$VERIFIED_IMAGE_ID" --corpus-receipt "$CORPUS_RECEIPT"`. Corpus caveat: the maintained
-intent corpus expects a quasar `execute` for AC phrases; the deferred ones become `llm` turns, and `offloaded_corpus.py` pins the
-original fixture hash, so the corpus contract has to learn «handed to the adapter» before this image can get an accepted receipt.
+intent corpus expects a quasar `execute` for AC phrases; the deferred ones become `llm` turns. The corpus contract
+(`corpus-runner/README.md`, «Reminder and AC layer contract») proves those 11 original rows against the adapter grammar and then
+requires the strict `llm/llm` from the fast layer, so this image can get an accepted receipt.
 Stacks with `uniproxy-close-log` and the correction hook: they touch other files; this one only `backend/ha-intents.ts` (rebase
 `BEFORE` if another overlay edits the same lines; the baseline SHA-256 refuses a stale base).
 
