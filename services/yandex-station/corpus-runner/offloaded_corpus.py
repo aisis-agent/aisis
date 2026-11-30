@@ -59,9 +59,9 @@ NODE_SHA = "7fd113446e9171a28885227b3c275ff965b2fd1f45ccf1fb3a1c20308f34e627"
 FIXTURES = {
     "intents-ru.jsonl": "249a0fd34e3e4c5d697bd1e34465d62cf356de5e513ba8e13b8f5d6b506c2280",
     "run_dialogs.mts": "ff578b4a5258dd96d9dad83e93d25035cfe95d3f9fcbcb5094155659802d8548",
-    "run_corpus.mts": "0be3f4c146eef11839fae25e85d328cd1d04842d8dd4e85d4b242dd701078830",
+    "run_corpus.mts": "2806fa7d41bd1c7f197516e94dcd86f9794c41e58d498d6558996c1eeb39ebab",
     "expected_kind.mjs": "e7da6f96298f1158a9535595be3905be15db7efa5416d4e677987a0702ad62ec",
-    "check_reminder_layers.py": "7a3e1a4ad8721ae5a76d799d6cb168786924bfb5de033dbeaf9ddadcfc2d597a",
+    "check_reminder_layers.py": "9fb2fb4d1853c022b1451783f9e00632837ef13596bb0d86b8c16e65aa47a5d6",
 }
 MAINTAINED_RUNNERS = {"run_corpus.mts", "expected_kind.mjs", "check_reminder_layers.py"}
 ADAPTER_REVISION = {"source_commit": "1b2030c847a8b4e652c906b29112a3c2a0d6a369",

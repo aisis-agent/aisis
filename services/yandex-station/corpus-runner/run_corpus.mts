@@ -1,4 +1,4 @@
-// Pure fast-layer corpus and three exact adapter reminder contracts; no HA calls or device actions.
+// Pure fast-layer corpus plus exact adapter reminder and AC contracts; no HA calls or device actions.
 // The maintained offloaded_corpus.py entrypoint runs this source-equivalent suite in an admitted RunPod job,
 // with the bound Node/tsx runtime and unchanged private data beside the exported ha-intents.ts.
 // It supplies absolute AISIS_CORPUS_PYTHON and AISIS_CORPUS_ADAPTER_DIR paths. The adjacent
@@ -29,21 +29,46 @@ function report (line) {
 
 function sha256 (data) { return createHash('sha256').update(data).digest('hex') }
 
-function validCaseIdentity (proof, index, lines) {
-  const row = index + 467
+// 1-based rows of the original private corpus proved by the adapter: reminders, and AC turn-on/set handed off by the
+// ac-defer-to-adapter overlay. They are pinned again in check_reminder_layers.py with row and phrase hashes.
+const REMINDER_ROWS = [467, 468, 469]
+const AC_ROWS = [3, 20, 98, 117, 166, 168, 293, 341, 422, 427, 459]
+
+function validCaseIdentity (proof, row, lines) {
   return proof.row === row && proof.row_sha256 === sha256(lines[row - 1]) &&
     proof.text_sha256 === sha256(JSON.parse(lines[row - 1]).text) &&
-    proof.original_expectation?.kind === 'cmd' && proof.original_expectation?.domain === 'timer' &&
-    proof.original_expectation?.tier === 'execute'
+    JSON.stringify(proof.original_expectation) === JSON.stringify(JSON.parse(lines[row - 1]).expect)
 }
 
-function validAdapterOutcome (proof) {
-  return proof.adapter_intent === 'reminder.in' && proof.adapter_tier === 'execute' &&
+function validFastExpectation (proof) {
+  return proof.fast_expectation?.kind === 'llm' && proof.fast_expectation?.tier === 'llm' &&
+    Object.keys(proof.fast_expectation).length === 2 && proof.fuzzy === false && proof.parts === 0
+}
+
+function validReminderOutcome (proof) {
+  return proof.original_expectation?.kind === 'cmd' && proof.original_expectation?.domain === 'timer' &&
+    proof.original_expectation?.tier === 'execute' &&
+    proof.adapter_intent === 'reminder.in' && proof.adapter_tier === 'execute' &&
     proof.action_executor === 'timer.start' && JSON.stringify(proof.action_keys) === '["note","seconds"]' &&
-    proof.fuzzy === false && proof.parts === 0 && proof.no_immediate_device_action === true &&
-    proof.fast_expectation?.kind === 'llm' && proof.fast_expectation?.tier === 'llm'
+    proof.no_immediate_device_action === true && validFastExpectation(proof)
 }
 
+function validAcOutcome (proof) {
+  const exp = proof.original_expectation
+  const turnOn = proof.temperature === null && exp?.kind === 'cmd' && exp?.domain === 'climate' &&
+    Object.keys(exp).length === 2
+  const set = Number.isInteger(proof.temperature) && exp?.kind === 'cmd' && exp?.domain === 'setpoint' &&
+    exp?.tier === 'execute' && exp?.action === `setpoint:${proof.temperature}` && Object.keys(exp).length === 4
+  return (turnOn || set) && proof.adapter_intent === 'climate.set' && proof.adapter_tier === 'execute' &&
+    proof.action_executor === 'ha.climate' && proof.executor_called === false && validFastExpectation(proof)
+}
+
+function validCases (cases, rows, lines, validOutcome) {
+  return Array.isArray(cases) && cases.length === rows.length &&
+    cases.every((p, i) => validCaseIdentity(p, rows[i], lines) && validOutcome(p))
+}
+
+// Returns row -> {fast, layer}: the strict fast-layer expectation of each adapter-proved row.
 function adapterLayers (raw, lines) {
   const python = process.env.AISIS_CORPUS_PYTHON
   const adapter = process.env.AISIS_CORPUS_ADAPTER_DIR
@@ -52,18 +77,22 @@ function adapterLayers (raw, lines) {
   }
   const checker = fileURLToPath(new URL('./check_reminder_layers.py', import.meta.url))
   const run = spawnSync(python, ['-I', '-S', '-B', checker, '--corpus', corpusPath, '--adapter-dir', adapter], {
-    encoding: 'utf8', timeout: 10000, maxBuffer: 65536
+    encoding: 'utf8', timeout: 10000, maxBuffer: 262144
   })
   if (run.stderr) process.stderr.write(run.stderr)
   if (run.error || run.status !== 0) throw new Error('Actual adapter-layer checker failed')
   const proof = JSON.parse(run.stdout)
-  if (proof.schema !== 'aisis-reminder-layer-contract/v1' || proof.corpus_sha256 !== sha256(raw) ||
-      proof.original_rows !== 469 || proof.adapter_passed !== 3 || !Array.isArray(proof.cases) ||
-      proof.cases.length !== 3 || !proof.cases.every((p, i) => validCaseIdentity(p, i, lines) && validAdapterOutcome(p))) {
-    throw new Error('Adapter-layer result does not cover the original three cases')
+  if (proof.schema !== 'aisis-layer-contract/v2' || proof.corpus_sha256 !== sha256(raw) ||
+      proof.original_rows !== 469 || proof.adapter_passed !== 3 || proof.ac_passed !== 11 ||
+      !validCases(proof.cases, REMINDER_ROWS, lines, validReminderOutcome) ||
+      !validCases(proof.ac_cases, AC_ROWS, lines, validAcOutcome)) {
+    throw new Error('Adapter-layer result does not cover the original three reminder and eleven AC cases')
   }
-  report(`adapter-layer: 3/3 original reminder execute assertions passed; ${JSON.stringify(proof)}`)
-  return new Map(proof.cases.map((p) => [p.row, p.fast_expectation]))
+  report(`adapter-layer: 3/3 original reminder execute and 11/11 AC adapter assertions passed; ${JSON.stringify(proof)}`)
+  return new Map([
+    ...proof.cases.map((p) => [p.row, { fast: p.fast_expectation, layer: 'reminder' }]),
+    ...proof.ac_cases.map((p) => [p.row, { fast: p.fast_expectation, layer: 'ac' }])
+  ])
 }
 
 // ── Fixture registry (mirrors /src/backend/ha-intents.ts HaRegistry) ──
@@ -125,18 +154,24 @@ const rows = lines.map(JSON.parse)
 const byCat = new Map() // domain -> {pass, fail, fails: []}
 const tierCount = new Map()
 let pass = 0
-let fastReminderPass = 0
+const fastPass = { reminder: 0, ac: 0 }
 for (const [index, row] of rows.entries()) {
   const got = route(row.text)
   tierCount.set(got.tier, (tierCount.get(got.tier) ?? 0) + 1)
   const problems = []
-  // The three reminder expectations were just proved by the real adapter checker; this layer must hand those rows on.
+  // The reminder and AC expectations were just proved by the real adapter checker; this layer must hand those rows on.
   // The existing emergency canned rule remains unchanged in expected_kind.mjs and pinned by gate.safety.
-  const want = layers.get(index + 1) ?? row.expect
+  const proven = layers.get(index + 1)
+  const want = proven?.fast ?? row.expect
   const wantKind = expectedKind(want)
   if (got.kind !== wantKind) problems.push(`${got.kind} (ожидалось ${wantKind})`)
   if (want.tier !== undefined && got.tier !== want.tier) problems.push(`tier ${got.tier} (ожидалось ${want.tier})`)
-  if (row.expect.action !== undefined && got.action !== row.expect.action) problems.push(`action ${got.action} (ожидалось ${row.expect.action})`)
+  // A proven row is a strict llm result and so has no resolved action; every other row keeps its pinned action.
+  if (proven !== undefined) {
+    if (got.action !== undefined) problems.push(`action ${got.action} (ожидалось нет)`)
+  } else if (row.expect.action !== undefined && got.action !== row.expect.action) {
+    problems.push(`action ${got.action} (ожидалось ${row.expect.action})`)
+  }
   if (row.expect.question !== undefined && got.question !== row.expect.question) problems.push(`вопрос «${got.question}» (ожидалось «${row.expect.question}»)`)
   // Invariant for every row: a question never enumerates more than three options, and an
   // «A или B?» list only names real candidates (the fixed on/off and «Свет или музыку?» pairs aside).
@@ -144,7 +179,7 @@ for (const [index, row] of rows.entries()) {
   if (options.length > 3) problems.push(`перечисляет ${options.length} вариантов: «${got.question}»`)
   if (got.tier === 'reprompt' && got.question !== undefined) problems.push('reprompt не должен задавать вопрос')
   const ok = problems.length === 0
-  if (ok && layers.has(index + 1)) fastReminderPass++
+  if (ok && proven !== undefined) fastPass[proven.layer]++
   const cat = byCat.get(row.expect.domain) ?? { pass: 0, fail: 0, fails: [] }
   if (ok) { cat.pass++; pass++ } else { cat.fail++; cat.fails.push(`row ${index + 1} [${sha256(lines[index])}] → ${problems.join('; ')}`) }
   byCat.set(row.expect.domain, cat)
@@ -153,7 +188,8 @@ for (const [index, row] of rows.entries()) {
 const pad = (s, n) => String(s).padEnd(n)
 report(`\nИТОГ: ${pass}/${rows.length} (${(100 * pass / rows.length).toFixed(1)}%)\n`)
 report(`${cannedRuleLine(rows)}\n`)
-report(`reminder fast-layer fallback: ${fastReminderPass}/3; original adapter expectations remain cmd/execute\n`)
+report(`reminder fast-layer fallback: ${fastPass.reminder}/3; original adapter expectations remain cmd/execute`)
+report(`ac fast-layer handoff: ${fastPass.ac}/11; original adapter expectations remain cmd (climate/setpoint)\n`)
 report(`tiers: ${[...tierCount].map(([t, n]) => `${t}=${n}`).join(' ')}\n`)
 report(`${pad('domain', 16)}${pad('pass', 6)}${pad('fail', 6)}rate`)
 for (const [domain, c] of [...byCat].sort((a, b) => b[1].fail - a[1].fail)) {
