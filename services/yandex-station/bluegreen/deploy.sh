@@ -8,7 +8,7 @@
 #   deploy.sh stage-check           verified corpus evidence + API + handshake on each stage color and the switch
 #   deploy.sh stage-down
 #   deploy.sh adopt [CONTAINER]     one-time move of the running single quasar container into blue/green
-#   deploy.sh unit NAME [FILE]      checked restart (with rollback) of adapter|stt|ha-cli|pm
+#   deploy.sh unit NAME [FILE]      checked restart (with rollback) of adapter|stt|ha-cli|pm; failover|clipfeed|dashboard: checked restart of the code already on disk
 #   deploy.sh status
 #
 # A deploy never touches the active color or the switch until the new image has
@@ -336,6 +336,12 @@ unit_invalidate_bytecode() {
 
 unit_install_file() {
   local source=$1 target=$app_dir/$2 mode=644
+  # The deploy-main checkout is both the source an operator passes and the code the unit runs: install(1) refuses a file onto itself.
+  # Nothing to copy then; the restart below still loads it, and stale bytecode is still dropped.
+  if [[ $source -ef $target ]]; then
+    [[ $2 != "$file" ]] || unit_in_place=1   # only the entry file counts: a copied entry file must still be restored
+    unit_invalidate_bytecode "$2"; return
+  fi
   [[ ! -f $target ]] || mode=$(stat -c %a "$target")
   install -m "$mode" "$source" "$target" || return 1
   unit_invalidate_bytecode "$2"
@@ -354,18 +360,39 @@ unit_restore_files() {
   done
 }
 
+# unit_restart_only NAME: failover|clipfeed|dashboard run from the deploy checkout and have no health URL or entry file to install;
+# the CD job (auto_cd.sh) has already fast-forwarded that checkout. A checked restart: the unit must stay `active` for UNIT_SETTLE_S.
+unit_restart_only() {
+  local unit=aisis-$1.service i
+  [[ $1 != lan-proxy ]] || unit=aisis-station-lan-proxy.service
+  maintenance_on
+  systemctl --user restart "$unit" || die "$unit did not restart"
+  for i in $(seq 1 "${UNIT_SETTLE_S:-8}"); do
+    sleep 1
+    [[ $(systemctl --user is-active "$unit" || true) == active ]] || { systemctl --user restart "$unit" || true; die "$unit is not active ${i}s after restart"; }
+  done
+  log "$1 active after ${UNIT_SETTLE_S:-8}s"
+}
+
 # unit NAME [FILE]: install the entry file and the sibling modules it imports (unit_companion_candidates) together; restore all on failure.
 cmd_unit() {
   local name=${1:?unit name} newfile=${2:-} file unit url backup_dir candidates imported module
+  case $name in
+    failover|clipfeed|dashboard|lan-proxy)
+      [[ -z $newfile ]] || die "$name has no entry file to install; update the deploy checkout and run: deploy.sh unit $name"
+      unit_restart_only "$name"; return ;;
+  esac
   local -a companions=()
   case $name in
     adapter) file=adapter.py unit=aisis-station-adapter.service url=http://127.0.0.1:31117/healthz ;;
     stt)     file=stt_wyoming.py unit=aisis-station-stt.service url=http://127.0.0.1:31121/healthz ;;
     ha-cli)  file=hacli.py unit=aisis-ha-cli.service url=http://127.0.0.1:8795/health ;;
     pm)      file=pm_cdp_server.py unit=aisis-station-pm.service url=http://127.0.0.1:31118/health ;;
-    *) die "unknown unit $name (adapter|stt|ha-cli|pm)" ;;
+    *) die "unknown unit $name (adapter|stt|ha-cli|pm|failover|clipfeed|dashboard|lan-proxy)" ;;
   esac
   local -a files=("$file")
+  # No FILE: the unit runs the code already on disk (the CD job moved the checkout), so there is nothing older to restore on a failure.
+  [[ -n $newfile ]] || unit_in_place=1
   candidates=$(unit_companion_candidates "$name")
   if [[ -n $newfile ]]; then
     python3 -m py_compile "$newfile" || die "$newfile does not compile"
@@ -426,6 +453,10 @@ cmd_unit() {
       if curl -fsS -m2 "$url" >/dev/null 2>&1; then log "$name healthy after ${i}s"; return 0; fi
       sleep 1
     done
+  fi
+  if [[ ${unit_in_place:-} == 1 ]]; then
+    # The passed file IS the installed one (the deploy checkout): the backup is a copy of the same code, there is nothing older to restore.
+    die "$name unhealthy after restart on the code already in place; nothing to restore (move the checkout back, then run: deploy.sh unit $name)"
   fi
   log "$name unhealthy after restart; restoring $backup_dir"
   unit_restore_files "$backup_dir" "${files[@]}" \
