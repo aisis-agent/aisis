@@ -271,6 +271,26 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   fish.key, per-feature json), `~/.cache/aisis/` (quasar-source checkout, fillers),
   `~/.local/state/aisis/` (adapter/pm sqlite, quasar-prod container state).
   Secrets (fish.key, runtime.env, *.env with tokens, sqlite) are never committed.
+- **Setting secrets (one command, no typing)**: `scripts/aisis_secrets.py init` generates `AISIS_ADAPTER_TOKEN` when `runtime.env` has none
+  and sets `AISIS_DASHBOARD_ALLOWED` (in `ha-dashboard.env`, which the dashboard unit reads) to this host's LAN /24 when it is unset;
+  `scripts/aisis_secrets.py set AISIS_ADAPTER_TOKEN` rotates the token, `set KEY` (value on stdin, no echo) sets any other key
+  (`AISIS_DASHBOARD_ALLOWED` and `AISIS_DASHBOARD_PORT` go to `ha-dashboard.env`, everything else to `runtime.env`; `set KEY=VALUE` works but shows the value in argv).
+  Files are rewritten atomically with mode 0600, other lines stay, values are never printed (and must have no quote, backslash, dollar sign or
+  whitespace, which systemd and compose read differently), and only the running units that read the file are restarted (adapter, STT gateway
+  and PM bridge for `runtime.env`, the dashboard for `ha-dashboard.env`); `--no-restart` only writes. A key is written only when this
+  checkout's code honours it: the token needs `bluegreen/compose.bluegreen.yaml` to forward it to the quasar container, the allow-list needs
+  the dashboard to enforce it; otherwise `init` skips it and `set` exits 3. The adapter enforces the token the moment it restarts, so it is
+  restarted only when `docker inspect` shows the running quasar container already carrying the new token; otherwise the token waits in
+  `runtime.env` (any other restart of those units would enforce it, so deploy promptly) for a blue/green deploy; after every running color
+  carries it (the previous color stays warm, so a second deploy or stopping the standby), `scripts/aisis_secrets.py activate` restarts the
+  three units (exit 3 until then). Rotating an enforced token needs the same two steps and silences the speaker between them: do it in a
+  quiet window.
+- **Primary checkout follows main by itself**: `aisis-main-sync.timer` (every 3 minutes; runs from the `deploy-main` worktree via a
+  drop-in; installed by `scripts/install-systemd-units.sh`) runs `scripts/aisis_main_sync.py`, which fast-forwards `~/xp/aisis` to
+  `origin/main` with `merge --ff-only --no-overwrite-ignore`: it never stashes, resets or restores anything. A dirty tree is first saved
+  with `rig checkpoint` (once per origin/main commit) and its untracked files that equal origin/main are dropped; local edits in files
+  the update does not touch stay as they are. An edit, an untracked file or an ignored file in the way makes the job exit 1 with git's
+  reason and change nothing; a checkout on another branch, an operation in progress or local commits make it do nothing.
 - **Blue/green deploys**: prebuild one immutable candidate, export its reviewed
   source/dependency closure, execute all original cases with the maintained layer checks through native RunPod (or, with no RunPod balance, a GitHub Actions job),
   and collect the real receipt as described in [the corpus protocol](corpus-runner/README.md).
