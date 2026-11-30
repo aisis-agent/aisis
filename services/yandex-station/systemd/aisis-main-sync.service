@@ -1,0 +1,8 @@
+[Unit]
+Description=AISIS fast-forward the primary checkout to origin/main, local work checkpointed first
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/share/aisis/venv/bin/python %h/xp/aisis/scripts/aisis_main_sync.py %h/xp/aisis
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Nice=19
