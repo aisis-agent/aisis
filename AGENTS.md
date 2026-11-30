@@ -54,6 +54,24 @@ Deployment of the speaker services is described in the operations runbook of `se
 (`scripts/install-systemd-units.sh`, the `deploy-main` worktree and `services/yandex-station/bluegreen/deploy.sh`); a change is
 finished only after it is deployed, the service restarted and its health checked.
 
+## Standing owner rules (2026-11-30)
+
+These are the owner's standing orders. They apply to every agent and need no new permission.
+
+1. **Rollouts never need the owner.** Build and use CD/CI: a merge to `main` deploys itself (`services/yandex-station/bluegreen/auto_cd.sh`,
+   timers `aisis-auto-cd` and `aisis-auto-quasar`, runbook «Automatic deployment» in `services/yandex-station/README.md`). Never ask the owner to run, restart or approve a rollout.
+2. **Tokens and secrets are settable in one click.** A token, key or credential a feature needs gets a one-click path (a dashboard button or page, or one
+   command that prompts for it), never "edit this env file by hand". Secrets stay out of the repository, logs and chat.
+3. **Home Assistant may be restarted freely at night, 01:00-06:00 local.** By day restart it only after a request to the owner through a Telegram decision
+   (`tg`); never restart it silently by day.
+4. **The primary checkout pulls `main` by itself** (the CD sync job fast-forwards it). Agents still treat it as read-only and work in worktrees.
+5. **`gh ship` does everything automatically** (merge, wait for CI, sync, clean-up). If a step of it does not work, fix `gh ship`; do not do the step by hand
+   and do not report it as the owner's job.
+6. **The fast-tier decision is the agent's** (the owner has given all inputs, README «Fast tier»). Decide, record the decision and its rollback switch in the docs, and
+   proceed.
+7. **Do not expand scope.** Finish what was started and leave no unfinished branches or worktrees. A newly noticed gap becomes a ticket (`task new`), not extra work in
+   the same change.
+
 ## Rule A: when the owner restates a spoken command in chat
 
 A Telegram or chat message from the owner's own account that restates a recent spoken command (for example «поставь телик на паузу»

@@ -423,6 +423,74 @@ class UnitCompanionTests(unittest.TestCase):
         self.assertEqual({path.name: path.read_text() for path in self.app.glob("*.py")},
                          {"adapter.py": self.old, "stt_wyoming.py": self.old, "spotter_clips.py": "VERSION = 'old'\n", "voiceclips.py": "VERSION = 'old'\n"})
 
+    def test_a_file_passed_from_the_directory_it_is_installed_into_is_restarted_not_refused(self):
+        """UB-300: the deploy checkout is both the source and the target; install(1) says «same file», which used to abort the restart."""
+        (self.app / "stt_wyoming.py").write_text(self.STT_IMPORTS)
+        for name, text in self.stt_modules("current").items():
+            (self.app / name).write_text(text)
+        self.env["TEST_ENTRY"] = "stt_wyoming.py"
+        result = subprocess.run(["bash", str(DEPLOY), "unit", "stt", str(self.app / "stt_wyoming.py")],
+            env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("same file", result.stderr)
+        (restart,) = self.restarts()
+        self.assertEqual(restart["entry"], self.STT_IMPORTS)
+        self.assertEqual(restart["modules"]["second_opinion.py"], "VERSION = 'current second_opinion'\n")
+
+    def test_an_unhealthy_unit_on_code_already_in_place_does_not_claim_a_rollback(self):
+        (self.app / "stt_wyoming.py").write_text(self.STT_IMPORTS)
+        for name, text in self.stt_modules("current").items():
+            (self.app / name).write_text(text)
+        self.env.update(TEST_ENTRY="stt_wyoming.py", TEST_HEALTH_EXIT="1")
+        result = subprocess.run(["bash", str(DEPLOY), "unit", "stt", str(self.app / "stt_wyoming.py")],
+            env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("nothing to restore", result.stderr)
+        self.assertNotIn("rolled back", result.stderr)
+
+
+class RestartOnlyUnitTests(unittest.TestCase):
+    """failover, clipfeed and dashboard have no entry file to install: `unit NAME` is a checked restart of the checkout's code."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.folder = Path(self.temp.name)
+        self.bin = self.folder / "bin"
+        self.bin.mkdir()
+        self.log = self.folder / "systemctl.log"
+        (self.bin / "systemctl").write_text('#!/bin/sh\necho "$*" >> "$TEST_LOG"\n[ "$2" = is-active ] && echo "${TEST_ACTIVE:-active}"\nexit 0\n')
+        (self.bin / "sleep").write_text("#!/bin/sh\nexit 0\n")
+        for command in self.bin.iterdir():
+            command.chmod(0o700)
+        self.env = {**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ["PATH"], "AISIS_BG_STATE": str(self.folder / "state"),
+                    "TEST_LOG": str(self.log), "UNIT_SETTLE_S": "3"}
+
+    def unit(self, *args, **env):
+        return subprocess.run(["bash", str(DEPLOY), "unit", *args], env={**self.env, **env}, capture_output=True, text=True, timeout=10)
+
+    def test_each_unit_is_restarted_and_must_stay_active(self):
+        for name in ("failover", "clipfeed", "dashboard"):
+            with self.subTest(name):
+                result = self.unit(name)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"--user restart aisis-{name}.service", self.log.read_text())
+        self.assertEqual(self.unit("lan-proxy").returncode, 0)
+        self.assertIn("--user restart aisis-station-lan-proxy.service", self.log.read_text())
+
+    def test_a_unit_that_is_not_active_after_the_restart_fails_the_deploy(self):
+        result = self.unit("dashboard", TEST_ACTIVE="failed")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("is not active", result.stderr)
+
+    def test_a_file_cannot_be_installed_into_them_and_the_lock_is_honoured(self):
+        self.assertIn("no entry file", self.unit("failover", "x.py").stderr)
+        (self.folder / "state").mkdir()
+        with (self.folder / "state/maintenance.lock").open("w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            result = self.unit("clipfeed")
+        self.assertIn("another deployment holds the process lock", result.stderr)
+
 
 class UnitInstallTargetTests(unittest.TestCase):
     """With AISIS_CODE_DIR unset, the adapter is installed where its loaded unit's effective ExecStart runs it."""

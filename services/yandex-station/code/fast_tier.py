@@ -117,15 +117,31 @@ def denied(text: str) -> bool:
 
 _ACKS = frozenset({"да", "нет", "ага", "угу", "ладно", "хорошо", "ок", "окей", "не", "надо", "отмена", "отмени", "стоп", "хватит", "ну", "давай", "конечно"})
 _FACT_STEMS = _QUESTION_PREFIXES + ("новост", "курс", "цен", "погод", "расскаж")   # a mixed phrase is the brain's
+_INDEFINITE = frozenset({"нибудь", "либо", "то", "угодно"})   # «что-нибудь», «что-то»: «что» there is no question (the hyphen splits the token)
+_COMPARATIVES = frozenset({"больше", "меньше", "лучше", "хуже", "выше", "ниже", "ближе", "дальше", "позже", "раньше", "громче", "тише", "ярче", "темнее"})
 
 
-def has_fact_word(text: str) -> bool:
-    return any(token == "как" or token.startswith(_FACT_STEMS) for token in words(text))
+def has_fact_word(text: str, *, lenient: bool = False) -> bool:
+    """A question, news, price or lookup word. `lenient` (the command gate only) lets «что-нибудь»/«что-то» and a comparative's «чем» pass;
+    the garbled gate stays strict: a coherent «скажи что-нибудь» that the model mislabels is the brain's."""
+    tokens = words(text)
+    for index, token in enumerate(tokens):
+        if token == "как":
+            return True
+        if not token.startswith(_FACT_STEMS):
+            continue
+        if lenient and token.startswith(_QUESTION_PREFIXES):
+            if index + 1 < len(tokens) and tokens[index + 1] in _INDEFINITE:
+                continue
+            if token == "чем" and index and tokens[index - 1] in _COMPARATIVES:
+                continue   # «громче чем сейчас»: a conjunction
+        return True
+    return False
 
 
 def commandlike(text: str) -> bool:
     tokens = words(text)
-    return any(token.startswith(_COMMAND_STEMS) for token in tokens) and not has_fact_word(text)
+    return any(token.startswith(_COMMAND_STEMS) for token in tokens) and not has_fact_word(text, lenient=True)
 
 
 def validate_reply(reply: str) -> str | None:

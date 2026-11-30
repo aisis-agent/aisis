@@ -1,0 +1,10 @@
+[Unit]
+Description=AISIS quasar image rollout slots inside the night window
+
+[Timer]
+OnCalendar=*-*-* 01:10:00
+OnCalendar=*-*-* 03:10:00
+Persistent=false
+
+[Install]
+WantedBy=timers.target
