@@ -670,6 +670,45 @@ class ShippedBehaviourTests(unittest.TestCase):
                              ("сделай теплее", "climate.warmer"), ("яркость пятьдесят", "light.brightness")):
             self.assertEqual(self.g.decide(text).intent, intent, text)
 
+    def test_a_spoken_unit_number_names_the_air_conditioner_and_is_never_a_setpoint(self):
+        """Clip 20261130T014003-4a5483: «Включи кондиционер два.» was read as no climate phrase and the quasar layer started unit 1."""
+        def number(args):
+            return args["unit"] or args["nth"]
+        for text, unit, mode, temp in (
+                ("Включи кондиционер два.", "2", None, None), ("включи кондиционер 2", "2", None, None),
+                ("включи кондиционер второй", "2", None, None), ("включи второй кондиционер", "2", None, None),
+                ("включи кондей два", "2", None, None), ("включи кондиционер номер два", "2", None, None),
+                ("включи кондиционер один", "1", None, None), ("включи кондиционер 1", "1", None, None),
+                ("включи первый кондиционер", "1", None, None), ("включи кондиционер три", "3", None, None),
+                ("включи кондиционер два на обогрев", "2", "heat", None), ("кондиционер 2 на обогрев", "2", "heat", None),
+                ("поставь кондиционер два на 24", "2", None, 24), ("включи второй кондиционер на охлаждение двадцать два градуса", "2", "cool", 22)):
+            with self.subTest(text=text):
+                decision = self.g.decide(text)
+                self.assertIsNotNone(decision, text)
+                self.assertEqual((decision.intent, decision.tier), ("climate.unit", "execute"), text)
+                args = decision.action["args"]
+                self.assertEqual((number(args), args["mode"], args["temperature"]), (unit, mode, temp), text)
+                self.assertIsNone(self.g.decide(text, phase="pre"), text)      # the quasar layer decides first, as for every climate phrase
+        for text, unit in (("выключи кондиционер два", "2"), ("выключи второй кондиционер", "2"), ("отключи кондей 1", "1"),
+                           ("выключи кондиционер номер один", "1")):
+            with self.subTest(text=text):
+                decision = self.g.decide(text)
+                self.assertEqual((decision.intent, decision.tier), ("climate.unit_off", "execute"), text)
+                self.assertEqual(number(decision.action["args"]), unit, text)
+
+    def test_a_number_that_is_a_temperature_or_a_count_is_not_a_unit(self):
+        for text, temp in (("кондиционер 24", 24), ("включи кондиционер двадцать два", 22), ("включи кондиционер на 24", 24)):
+            with self.subTest(text=text):
+                decision = self.g.decide(text)
+                self.assertEqual(decision.intent, "climate.set", text)
+                self.assertEqual(decision.action["args"]["temperature"], temp, text)
+                self.assertNotIn("unit", decision.action["args"])
+        self.assertEqual(self.args("включи кондиционер на втором этаже"), {"room": "upstairs", "mode": None, "temperature": None})
+        for text in ("включи два кондиционера", "Кондиционер 1 со 100.", "включи кондиционер два этажа", "кондиционер 2"):
+            with self.subTest(text=text):
+                decision = self.g.decide(text)
+                self.assertFalse(decision is not None and decision.intent.startswith("climate."), (text, decision))
+
     def test_chains_joined_by_any_connector_are_split_by_their_real_boundaries(self):
         clauses = ["включи свет", "выключи свет", "включи свет", "выключи свет", "включи свет"]
         for joiner in (" и ", " потом ", " а потом "):                 # «а потом» registers two overlapping cuts per boundary

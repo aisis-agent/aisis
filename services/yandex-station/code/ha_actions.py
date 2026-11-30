@@ -8,9 +8,15 @@ entity, whose id ends in the station id; the adapter keeps no station table of i
 Assistant does not tell is asked for the room, never guessed (the living room is no default).
 
 An air conditioner that is off and is asked for a mode, a setpoint, a change of temperature or just «включи» is switched on (the
-owner, tg#31285: if it is off, it has to be turned on): the mode is the one asked for, else heat or cool by where the setpoint sits
-against the room temperature, else the one the unit ran last, else automatic. The answer is spoken from the state read back after the
-call, never from what was asked: a unit that does not show the command is not reported as switched on.
+owner, tg#31285: if it is off, it has to be turned on). The mode, in this order: the one asked for; the way a «теплее»/«холоднее» asks to go; for a setpoint, heat or cool by where
+the setpoint sits against the room temperature (when the unit reports it and it is a degree or more away); heat when it is cold outside
+(at most `OUTDOOR_HEAT_AT_OR_BELOW_C`) or cool when it is hot (at least `OUTDOOR_COOL_AT_OR_ABOVE_C`) by the outdoor temperature of the home's
+`weather.*` entity, when there is one; the one the unit ran last; automatic; the first mode it has. Cool is never a default of its own: it is chosen by the phrase, «холоднее», a setpoint below the room, a hot day outside or the unit's own last mode (the first mode it has comes last and passes over cool). The answer is
+spoken from the state read back after the call, never from what was asked: a unit that does not show the command is not reported as switched on.
+A unit named by its number («кондиционер два», «второй кондиционер»; `unit` or `nth` of the command) is that unit whatever room the speaker
+stands in: the number is the one that ends the unit's name in Home Assistant («Кондей 2», else the `_2` of the entity id). A number no unit
+carries, or two units carry, gets the one-line answer of the room question («Назови комнату или номер в команде») and no call: a unit is
+never picked for a number it does not have.
 """
 from __future__ import annotations
 
@@ -68,6 +74,10 @@ REPLY_CLIMATE_UNAVAILABLE = "Кондиционер сейчас недосту�
 REPLY_MODE_UNSUPPORTED = "Кондиционер так не умеет."
 REPLY_NO_CURRENT_TEMP = "Не знаю, какая сейчас температура на кондиционере."
 REPLY_BAD_DELTA = "Не понял, на сколько изменить температуру."
+REPLY_NO_SUCH_UNIT = "Кондиционера с таким номером нет. Назови комнату или номер в команде."
+REPLY_WHICH_UNIT_ROOM = "Какой именно? Назови комнату вместо номера."
+REPLY_AC_OFF = "Кондиционер выключен."
+REPLY_AC_ALREADY_OFF = "Кондиционер уже выключен."
 REPLY_NO_COLOR = "Эта лампа не меняет цвет."
 REPLY_NO_BRIGHTNESS = "Эта лампа не регулируется по яркости."
 REPLY_LIGHT_UNAVAILABLE = "Свет сейчас недоступен."
@@ -90,6 +100,9 @@ REPLY_BRIGHTNESS = "Яркость {percent}."
 # After a climate command the unit's state is read back: it takes a moment to report (an IR unit is optimistic, a cloud one lags).
 CONFIRM_READS = 4
 CONFIRM_PAUSE_S = 0.5
+# The heating season by the outdoor temperature (degrees Celsius): at or below the first a unit that is switched on without a mode heats, at or above the second it cools.
+OUTDOOR_HEAT_AT_OR_BELOW_C = 10.0
+OUTDOOR_COOL_AT_OR_ABOVE_C = 25.0
 
 _UNAVAILABLE = ("unavailable", "unknown")
 
@@ -158,6 +171,15 @@ def _degrees(value: float) -> str:
 
 def _num(value: Any) -> float | None:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _unit_number(args: dict) -> int | None:
+    """The number of the air conditioner a command names («кондиционер два»: `unit`, «второй кондиционер»: `nth`); None when it names none."""
+    raw = args.get("unit") or args.get("nth")
+    try:
+        return int(raw) if raw is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _parse_time(value: Any) -> datetime | None:
@@ -254,6 +276,7 @@ class HaActions:
         handler = {
             "ha.climate": self._climate,
             "ha.climate_delta": self._climate_delta,
+            "ha.climate_off": self._climate_off,
             "ha.light_color": self._light_color,
             "ha.light_brightness": self._light_brightness,
         }.get(executor)
@@ -261,8 +284,11 @@ class HaActions:
             return REPLY_UNKNOWN_COMMAND
         command = _Command()
         try:
-            area = await self._room(args.get("room"), station)
-            utterance_trace.note(room=area)
+            unit = _unit_number(args) if executor.startswith("ha.climate") else None
+            if unit is not None:
+                args = {**args, "unit": unit, "nth": None}
+            area = None if unit is not None else await self._room(args.get("room"), station)
+            utterance_trace.note(room=area, unit=unit)
             if executor.startswith("ha.climate"):
                 async with self._climate_turn:
                     reply = await handler(area, args, command)
@@ -496,26 +522,80 @@ class HaActions:
         return temp
 
     @staticmethod
-    def _wake_mode(entity: dict, temp: float | None) -> str | None:
-        """The mode to switch an `off` unit to when the command names none: heat or cool by where the setpoint sits against the room
-        temperature (when it is known and a degree or more away), else the mode the unit reports it ran last, else automatic, else the
-        first it has."""
+    def _wake_mode(entity: dict, temp: float | None, outdoor: float | None, direction: int | None = None) -> str | None:
+        """The mode to switch an `off` unit to when the command names none (the module docstring has the order): heat or cool by where the
+        setpoint sits against the room temperature (when it is known and a degree or more away), else the way a «теплее»/«холоднее» asks
+        to go, else heat in the cold and cool in the heat outside, else the mode the unit reports it ran last, else automatic, else the
+        first it has. A mode the unit does not have is skipped."""
         attrs = entity.get("attributes") or {}
         modes = [m for m in attrs.get("hvac_modes") or [] if isinstance(m, str) and m != "off"]
         if not modes:
             return None
         current = _num(attrs.get("current_temperature"))
+        if direction is not None:
+            asked = "heat" if direction > 0 else "cool"
+            if asked in modes:
+                return asked
         if temp is not None and current is not None and abs(temp - current) >= 1:
             preferred = "heat" if temp > current else "cool"
             if preferred in modes:
                 return preferred
+        if outdoor is not None:
+            season = "heat" if outdoor <= OUTDOOR_HEAT_AT_OR_BELOW_C else "cool" if outdoor >= OUTDOOR_COOL_AT_OR_ABOVE_C else None
+            if season in modes:
+                return season
         last = attrs.get("last_hvac_mode")
         if last in modes:
             return last
         for mode in ("auto", "heat_cool"):
             if mode in modes:
                 return mode
-        return modes[0]
+        return next((m for m in modes if m != "cool"), modes[0])
+
+    async def _outdoor(self) -> float | None:
+        """The outdoor temperature in degrees Celsius from the home's own `weather.*` entity (one whose id starts with
+        `weather.forecast_home` is preferred), else the first usable one, read from the cached states;
+        None when there is none, it is unavailable, reports another unit or no temperature."""
+        try:
+            states = await self._all_states()
+        except Exception:  # an optional read: a failed refetch must not fail the command
+            return None
+        ordered = sorted(states, key=lambda entity_id: not entity_id.startswith("weather.forecast_home"))
+        for entity_id in ordered:
+            if not entity_id.startswith("weather.") or states[entity_id].get("state") in _UNAVAILABLE:
+                continue
+            attrs = states[entity_id].get("attributes") or {}
+            value = _num(attrs.get("temperature"))
+            if value is not None and attrs.get("temperature_unit", "°C") == "°C":
+                return value
+        return None
+
+    async def _numbered_units(self) -> dict[int, list[dict]]:
+        """The climate entities by their number: the one that ends the name the owner sees («Кондей 2»), else the `_2` that ends the entity id."""
+        found: dict[int, list[dict]] = {}
+        for entity_id, entity in (await self._all_states()).items():
+            if not entity_id.startswith("climate."):
+                continue
+            name = str((entity.get("attributes") or {}).get("friendly_name") or "")
+            tail = re.search(r"(\d+)\s*$", name) or re.search(r"_(\d+)$", entity_id)
+            if tail:
+                found.setdefault(int(tail.group(1)), []).append(entity)
+        return found
+
+    async def _unit_climate(self, unit: int) -> dict:
+        """The one unit that carries the number, as Home Assistant reports it now. No unit, or more than one: the question, never a guess."""
+        found = (await self._numbered_units()).get(unit, [])
+        if len(found) > 1:
+            # A registry entry no integration provides any more stays as `unavailable`: it does not make the number ambiguous.
+            found = [entity for entity in found if entity.get("state") not in _UNAVAILABLE] or found
+        if len(found) > 1:
+            raise _Outcome(REPLY_WHICH_UNIT_ROOM)
+        if not found:
+            raise _Outcome(REPLY_NO_SUCH_UNIT)
+        entity = await self._fresh(found[0])
+        if entity.get("state") in _UNAVAILABLE:
+            raise _Outcome(REPLY_CLIMATE_UNAVAILABLE)
+        return entity
 
     @staticmethod
     def _shows(entity: dict, mode: str | None, temp: float | None) -> bool:
@@ -576,13 +656,14 @@ class HaActions:
             detail.append(_degrees(temp))
         return "Кондиционер уже включён" + (": " + ", ".join(detail) if detail else "") + "."
 
-    async def _set_temperature(self, command: _Command, entity: dict, temp: float, force_mode: str | None = None) -> tuple[float, str | None]:
+    async def _set_temperature(self, command: _Command, entity: dict, temp: float, force_mode: str | None = None,
+                              outdoor: float | None = None, direction: int | None = None) -> tuple[float, str | None]:
         """Set the setpoint of one unit, starting it first when it is off. Returns the setpoint sent and the mode sent (None: kept)."""
         entity_id = entity["entity_id"]
         temp = self._clamp(entity, temp)
         mode = force_mode
         if mode is None and self._is_off(entity):
-            mode = self._wake_mode(entity, temp)
+            mode = self._wake_mode(entity, temp, outdoor, direction)
         if mode is not None:
             await self._service(command, "climate", "set_hvac_mode", {"entity_id": entity_id, "hvac_mode": mode})
             entity["state"] = mode
@@ -592,12 +673,14 @@ class HaActions:
         entity.setdefault("attributes", {})["temperature"] = temp
         return temp, mode
 
-    async def _climate(self, area: str, args: dict, command: _Command) -> str:
+    async def _climate(self, area: str | None, args: dict, command: _Command) -> str:
         mode_key = args.get("mode")
         temperature = _num(args.get("temperature"))
         if mode_key is not None and mode_key not in HVAC_MODES:
             return REPLY_UNKNOWN_COMMAND
-        entities = await self._climates(area)
+        unit = args.get("unit")
+        entities = [await self._unit_climate(unit)] if unit is not None else await self._climates(area)
+        outdoor = await self._outdoor()
         hvac = HVAC_MODES.get(mode_key) if mode_key else None
         if hvac is not None:
             supported = [e for e in entities if not (e.get("attributes") or {}).get("hvac_modes")
@@ -610,7 +693,7 @@ class HaActions:
             was_off = self._is_off(entity)
             if temperature is None and hvac is None:
                 # «включи кондиционер»: the grammar gives neither mode nor setpoint only for an on-verb. A unit that runs is left alone.
-                mode = self._wake_mode(entity, None) if was_off else None
+                mode = self._wake_mode(entity, None, outdoor) if was_off else None
                 if was_off and mode is None:
                     return REPLY_MODE_UNSUPPORTED
                 if mode is None:
@@ -627,7 +710,7 @@ class HaActions:
                     entity["state"] = hvac
                     plans.append(_Plan(entity, was_off, hvac, None))
             else:
-                sent, result = await self._each(command, self._set_temperature(command, entity, temperature, hvac))
+                sent, result = await self._each(command, self._set_temperature(command, entity, temperature, hvac, outdoor=outdoor))
                 if sent:
                     plans.append(_Plan(entity, was_off, result[1], result[0]))
         command.raise_failure()
@@ -646,6 +729,17 @@ class HaActions:
             return REPLY_TEMPERATURE.format(temp=_degrees(spoken))
         return REPLY_MODE_TEMPERATURE.format(mode=MODE_NAMES[mode_key].capitalize(), temp=_degrees(spoken))
 
+    async def _climate_off(self, area: str | None, args: dict, command: _Command) -> str:
+        """Turn off the air conditioner a command names by its number. A unit that is off gets no call; one whose state could not be read does."""
+        entity = await self._unit_climate(args.get("unit"))
+        if entity.get("state") == "off" and "_unread" not in entity:
+            return REPLY_AC_ALREADY_OFF
+        await self._service(command, "climate", "set_hvac_mode", {"entity_id": entity["entity_id"], "hvac_mode": "off"})
+        await self._settle(command, [_Plan(entity, False, "off", None)])
+        if command.queued is not None:
+            return REPLY_QUEUED
+        return REPLY_AC_OFF
+
     async def _climate_delta(self, area: str, args: dict, command: _Command) -> str:
         direction = args.get("direction")
         if direction not in (1, -1):
@@ -659,6 +753,7 @@ class HaActions:
                 return REPLY_BAD_DELTA
             amount = amount_value
         entities = await self._climates(area)
+        outdoor = await self._outdoor()
         plans: list[_Plan] = []
         for entity in entities:
             attrs = entity.get("attributes") or {}
@@ -670,7 +765,8 @@ class HaActions:
                     return REPLY_NO_CURRENT_TEMP
                 continue
             was_off = self._is_off(entity)
-            sent, result = await self._each(command, self._set_temperature(command, entity, base + direction * amount))
+            sent, result = await self._each(command, self._set_temperature(command, entity, base + direction * amount,
+                                                                           outdoor=outdoor, direction=direction))
             if sent:
                 plans.append(_Plan(entity, was_off, result[1], result[0]))
         command.raise_failure()

@@ -714,6 +714,18 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ha.calls[-1], ("ha.light_color", {"color": "white", "room": None}))
         self.assertEqual((await router().route("st", "кондиционер 23")).kind, "none")
 
+    async def test_a_numbered_air_conditioner_reaches_the_executor_with_its_number_from_the_turn_path_only(self):
+        """Clip 20261130T014003-4a5483: the container ran «Включи кондиционер два.» on unit 1; the turn path of the adapter names unit 2."""
+        ha = FakeHa()
+        r = router(ha=ha)
+        got = await r.route("M00ZRW3008RAJG", "Включи кондиционер два.")
+        self.assertEqual((got.kind, got.text), ("reply", "Готово."))
+        self.assertEqual(ha.calls, [("ha.climate", {"unit": "2", "nth": None, "mode": None, "temperature": None})])
+        await r.route("M00ZRW3008RAJG", "выключи второй кондиционер")
+        self.assertEqual(ha.calls[-1], ("ha.climate_off", {"unit": None, "nth": "2"}))
+        self.assertEqual((await r.route("quasar", "включи кондиционер два", phase="pre", via_quasar=True)).kind, "none")
+        self.assertEqual((await router().route("st", "включи кондиционер два")).kind, "none")
+
     async def test_a_home_assistant_command_carries_the_speaker_that_heard_it(self):
         ha = FakeHa()
         r = router(ha=ha)
