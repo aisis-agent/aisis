@@ -1,10 +1,12 @@
 // Run inside the active quasar image with the overlay mounted over /src (README.md): every air-conditioner phrase of the
-// 2026-11-20 11:18 incident (and its relatives) must go on to the brain tier (the adapter) with NO Home Assistant call and NO
-// question from the container; everything else (lights, state answers) keeps its quasar answer. Mocked Home Assistant, no
-// network. Against the UNPATCHED image the AC cases fail: that is the incident.
+// 2026-11-20 11:18 incident (and its relatives) and every phrase that names a unit by its number (2026-11-30 01:40: «Включи кондиционер
+// два.» started unit 1 in cool) must go on to the brain tier (the adapter) with NO Home Assistant call and NO question from the
+// container; everything else (lights, state answers) keeps its quasar answer. Mocked Home Assistant, no network. Against the UNPATCHED
+// image the AC cases fail: that is the incident.
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 
-const phrases = JSON.parse(readFileSync('/src/backend/ac-phrases.json', 'utf8')) as { handed_over: string[], kept_by_quasar: string[] }
+const phrases = JSON.parse(readFileSync('/src/backend/ac-phrases.json', 'utf8')) as
+  { handed_over: string[], kept_by_quasar: string[], named_unit_not_run_by_the_container: string[] }
 
 const AMBIGUITY_FILE = `/tmp/ha-ambiguity-ac-defer-${process.pid}.json`
 const HA_STORE_FILE = `/tmp/ha-store-ac-defer-${process.pid}.json`
@@ -81,6 +83,14 @@ for (const phrase of phrases.handed_over) {
   const result = await say(phrase)
   check(`«${phrase}» goes on to the adapter`, result === null || result.kind === 'llm', result)
   check(`«${phrase}» makes no Home Assistant call`, calls.length === 0, calls)
+}
+
+// A unit named by its number that the adapter grammar does not parse whole («… сейчас», a fifth unit): the container must not run it on the
+// first unit either; the adapter refuses it, nothing is called.
+for (const phrase of phrases.named_unit_not_run_by_the_container) {
+  const result = await say(phrase)
+  check(`«${phrase}» (a unit named by number) goes on to the adapter`, result === null || result.kind === 'llm', result)
+  check(`«${phrase}» (a unit named by number) makes no Home Assistant call`, calls.length === 0, calls)
 }
 
 // What the quasar layer keeps: turning the AC OFF (the adapter has no such rule), the cut-off reprompt, the bare question.

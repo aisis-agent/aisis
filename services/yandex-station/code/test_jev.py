@@ -389,7 +389,7 @@ class BenchEvalTests(unittest.TestCase):
         import bench_jev
         rows = bench_jev.eval_rows(str(Path(__file__).resolve().parents[3] / "docs" / "research" / "fast-llm-eval.jsonl"), None)
         self.assertEqual(len(rows), 149)
-        self.assertEqual(Counter(row["route"] for row in rows), {"fast": 38, "reprompt": 30, "escalate": 71, "deterministic": 10})
+        self.assertEqual(Counter(row["route"] for row in rows), {"fast": 38, "reprompt": 30, "escalate": 68, "deterministic": 13})
         self.assertTrue(all(row["want"] is None for row in rows))
 
     def test_report_counts_wrong_fast_by_threshold_for_both_questions(self):

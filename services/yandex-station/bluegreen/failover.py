@@ -55,6 +55,7 @@ CLOCK_CHECK_EVERY_S = 300.0
 
 MAINTENANCE_MAX_AGE_S = 900.0
 RESTART_COOLDOWN_S = 30.0
+FLAP_FAILS = 3  # failed probes among a component's last `flap_window` judged ones that make it flapping
 PREREQUISITE_GRACE_S = 20.0  # a returning prerequisite (the pm browser) gets this long for the unit to start by itself: its RestartSec=5 plus a start of a few seconds
 PREREQUISITE_TIMEOUT_S = 0.3  # loopback connects take microseconds; a probe must not hold up the tick
 
@@ -125,12 +126,19 @@ class Component:
     tcp_port: int | None = None  # extra TCP check on the container's published host IP
     every: int = 1  # probe on every Nth tick only (kit: its service logs each probe; others: subprocess cost)
     timeout: float | None = None  # http probe timeout; None = the watchdog's --http-timeout (asr: a whole transcription)
-    fails_on: int | None = None  # http: 200 = healthy, this status = failed, any other answer (gateway down, 202 busy, 501, route missing) = no verdict
+    fails_on: int | None = None  # http: 200 = healthy, this status = failed, any other answer (202 busy, 501, route missing) = no verdict
+    down_statuses: tuple[int, ...] = ()  # http, with fails_on: more answers that fail the probe (0 = nothing answered: refused or timed out)
+    alert_only_statuses: tuple[int, ...] = ()  # of those: failures a restart of `unit` cannot fix (the gateway itself is down): incident and alert, no restart
+    flap_window: int = 0  # http: judged probes kept; FLAP_FAILS failures among them fail the probe even when it answers 200 now (a crash loop flaps)
     background: bool = False  # probe off the tick (a slow probe must not delay the quasar failover decision), result read once done
     restart_cooldown_s: float | None = None  # minimum gap between two restarts of this component (None = RESTART_COOLDOWN_S)
     needs_port: int | None = None  # http: TCP port on 127.0.0.1 the unit cannot run without; while nothing listens there a failed probe is no verdict (a restart cannot help)
     needs_port_env: str | None = None  # http: runtime.env setting (an exact http://127.0.0.1:<port> endpoint) that overrides needs_port, so a moved browser is followed
     label: str | None = None  # how alerts name the component (None = its name)
+
+    def restarts_on(self, detail: str) -> bool:
+        """False when the failed probe's `detail` ("http <status>...") names an answer a restart of the unit cannot fix."""
+        return not any(detail.startswith(f"http {status}") for status in self.alert_only_statuses)
 
 
 COMPONENTS = (
@@ -138,12 +146,14 @@ COMPONENTS = (
     Component("stt", "http", "http://127.0.0.1:31121/healthz", unit="aisis-station-stt.service"),
     # A real transcription of silence through the gateway (stt_wyoming.py /healthz/asr), roughly once a minute: the
     # recognizer once kept answering while every transcription died on a full temp directory (2026-11-17).
-    # The recognizer is restarted only on the gateway's explicit 503 (the recognizer answered wrongly); a dead gateway, one
-    # that predates the route, a timeout or a probe skipped for live traffic gives no verdict, and restarting Wyoming (shared with Home
-    # Assistant) could not fix any of those. At most one restart per 10 minutes: a restart cannot fix a full disk or a bad
-    # language setting either, and then the incident alert is what matters, not a model reload every minute.
+    # The recognizer is restarted on the gateway's 503 (the recognizer answered wrongly) and on its 504 (it did not answer: dead,
+    # hung or refusing). Nothing answering at all (0: the gateway is down or hung) is an incident and an alert but no restart, since
+    # restarting Wyoming (shared with Home Assistant) cannot bring the gateway back; a gateway that predates the route (404), no
+    # recognizer configured (501) or a probe skipped for live traffic (202) still gives no verdict. A crash loop answers 200 between
+    # its failures: FLAP_FAILS failures among the last 6 probes fail the probe too (alert, no restart). At most one restart per 10
+    # minutes: a restart cannot fix a full disk or a bad language setting, and then the alert is what matters, not a model reload every minute.
     Component("asr", "http", "http://127.0.0.1:31121/healthz/asr", unit="wyoming-whisper.service", every=40, timeout=8.0,
-              fails_on=503, background=True, restart_cooldown_s=600.0),
+              fails_on=503, down_statuses=(0, 504), alert_only_statuses=(0,), flap_window=6, background=True, restart_cooldown_s=600.0),
     # The ChatGPT reserve bridge, the brain's last resort behind Claude. It attaches to the browser the pm product owns on its
     # debugging port, exits when that browser disconnects and refuses to start without it. While nothing listens on that port a
     # restart cannot help, so the failed probe is no verdict. 2026-11-27: the Guardian stack, browser included, was stopped on
@@ -174,6 +184,7 @@ class Tracker:
     last_action: float = 0.0
     detail: str = ""
     no_verdict: str = ""  # detail of the last probe without a verdict, so a long run of the same one is journaled once
+    recent: list[bool] = field(default_factory=list)  # the last judged probes (True = healthy) of a component that watches for flapping
 
 
 @dataclass
@@ -220,7 +231,7 @@ class Watchdog:
         if comp.kind == "http":
             status = smoke.http_status(comp.target, comp.timeout or self.http_timeout)
             if comp.fails_on is not None:
-                verdict = True if status == 200 else False if status == comp.fails_on else None
+                verdict = True if status == 200 else False if status == comp.fails_on or status in comp.down_statuses else None
             else:
                 verdict = status == 200
             port, unchecked = self._needed_port(comp) if verdict is False else (None, "")
@@ -422,12 +433,22 @@ class Watchdog:
                     tracker.no_verdict = detail
                     self.event("probe_no_verdict", target=comp.name, detail=detail)
                 continue
+            if comp.flap_window:
+                tracker = self.trackers.setdefault(comp.name, Tracker())
+                tracker.recent = (tracker.recent + [ok])[-comp.flap_window:]
+                if False in tracker.recent and True in tracker.recent[tracker.recent.index(False):] and tracker.recent.count(False) >= FLAP_FAILS:   # a healthy answer AFTER a failure is the crash loop; an unbroken run of failures, however it began, is an outage a restart can fix
+                    ok, detail = False, f"{detail}; flapping: {tracker.recent.count(False)} of the last {len(tracker.recent)} probes failed"
             tracker = self.observe(comp.name, ok, detail)
             # Threshold is in time (component_threshold ticks); slower probes need fewer failures.
             needed = max(1 if comp.every == 1 else 2, -(-self.component_threshold // comp.every))
+            if "flapping" in detail:
+                tracker.fails = max(tracker.fails, needed)   # the failures between the 200s count together
             if tracker.fails < needed or quiet:
                 continue
-            self.open_incident(comp.name, tracker, f"{self.label(comp.name)} не отвечает ({detail}), перезапускаю")
+            restart = comp.restarts_on(detail) and "flapping" not in detail
+            self.open_incident(comp.name, tracker, f"{self.label(comp.name)} не отвечает ({detail})" + (", перезапускаю" if restart else ", перезапуск не поможет"))
+            if not restart:
+                continue
             if comp.unit:
                 self.restart_unit(comp.unit, comp.name, comp.restart_cooldown_s or RESTART_COOLDOWN_S)
             elif comp.container:

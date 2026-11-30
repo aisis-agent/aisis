@@ -169,6 +169,66 @@ class GatewayReplay(unittest.TestCase):
         self.assertEqual(messages, [{"text": "", "end_of_utt": True}])   # no `rejected`: that would bring the reprompt back
         self.assertEqual(rows, [("blacklist", "hint_echo", "Комнаты, гирлянда, люстра.")])
 
+    def test_hint_echo_final_on_finish_during_recognition_has_no_reprompt(self):
+        """Ticket #260 (1): the station closes the stream (finish) while the recogniser still works on the cut; that end-of-stream final must not carry `rejected`."""
+        self.env["AISIS_STT_HINT_ECHO"] = "enforce"
+        messages, calls, rows = self.run_session([speech(1500) + silence(900)], ["Комнаты, гирлянда, люстра."], slow_first=0.6, pause=0.05)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(messages, [{"text": "", "end_of_utt": True}])
+        self.assertEqual(rows, [("blacklist", "hint_echo", "Комнаты, гирлянда, люстра.")])
+
+    def test_hint_echo_final_on_finish_without_trailing_silence_has_no_reprompt(self):
+        """Ticket #260 (1): a cut ended by finish alone (no pause behind the speech) goes the same way."""
+        self.env["AISIS_STT_HINT_ECHO"] = "enforce"
+        messages, calls, rows = self.run_session([speech(1500)], ["Комнаты, гирлянда, люстра."], pause=0.05)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(messages, [{"text": "", "end_of_utt": True}])
+        self.assertEqual(rows, [("blacklist", "hint_echo", "Комнаты, гирлянда, люстра.")])
+
+    def test_hint_echo_final_of_an_idle_flushed_cut_has_no_reprompt(self):
+        """Ticket #260 (1): no finish and no pause detected: the idle timer flushes the cut, and its final is empty too."""
+        self.env["AISIS_STT_HINT_ECHO"] = "enforce"
+        messages, calls, rows = self.run_session([(speech(1500), 1.9)], ["Комнаты, гирлянда, люстра."], finish=False)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(messages, [{"text": "", "end_of_utt": True}])
+        self.assertEqual(rows, [("blacklist", "hint_echo", "Комнаты, гирлянда, люстра.")])
+
+    def test_two_items_with_full_stops_stay_requests_when_enforcing(self):
+        """Ticket #260 (2): «Dr. Dre, Eminem.» (two songs) and «Лампа 2.0, гирлянда.» (two lamps) are requests."""
+        self.env["AISIS_STT_HINT_ECHO"] = "enforce"
+        with open(self.env["AISIS_WHISPER_PROMPT_ENV"], "w", encoding="utf-8") as prompt_env:
+            prompt_env.write('WHISPER_INITIAL_PROMPT="Устройства: лампа 2.0, гирлянда, люстра. Исполнители: Dr. Dre, Eminem."\n')
+        for text in ("Dr. Dre, Eminem.", "Лампа 2.0, гирлянда."):
+            messages, _, rows = self.run_session([speech(1500) + silence(900)], [text])
+            self.assertEqual(messages, [{"text": text, "end_of_utt": True}], text)
+            self.assertEqual(rows[-1][0], "sent", text)
+            os.remove(self.db)
+        messages, _, rows = self.run_session([speech(1500) + silence(900)], ["Лампа 2.0, гирлянда, люстра."])
+        self.assertEqual(rows, [("blacklist", "hint_echo", "Лампа 2.0, гирлянда, люстра.")])
+
+    def test_the_hint_is_the_prompt_the_recognizer_was_sent_not_the_catalog_after_the_call(self):
+        """Ticket #260 (3): a catalog refresh landing during the call changes the next prompt, not the verdict on this answer."""
+        self.env["AISIS_STT_HINT_ECHO"] = "enforce"
+        os.remove(self.env["AISIS_WHISPER_PROMPT_ENV"])
+        catalogs = [voice_vocab.Catalog(areas=["кухня", "спальня"], entities=["гирлянда", "люстра"]), voice_vocab.Catalog(areas=["кухня"], entities=["диван"])]
+        served = []
+
+        def refreshed():
+            served.append(catalogs[min(len(served), 1)])   # the first call sees the old catalog, every later one the refreshed
+            return served[-1]
+
+        _, _, rows = self.run_session([speech(1500) + silence(900)], ["Комнаты, гирлянда, люстра."], domain_catalog=types.SimpleNamespace(get=refreshed))
+        self.assertEqual(rows, [("blacklist", "hint_echo", "Комнаты, гирлянда, люстра.")])
+        self.assertEqual(len(served), 1)   # one prompt build per recogniser call: the verdict reuses it
+
+    def test_the_idle_watchdog_waits_for_a_slow_recognition(self):
+        """Ticket #154: audio stopped, the recogniser is still working: the stream is not closed as idle before its final."""
+        stt_wyoming.STTGateway.IDLE_AUDIO_S = 0.3
+        self.addCleanup(setattr, stt_wyoming.STTGateway, "IDLE_AUDIO_S", 40)
+        messages, calls, _ = self.run_session([speech(1500) + silence(900)], ["включи свет"], slow_first=1.4, finish=False)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(messages, [{"text": "включи свет", "end_of_utt": True}])
+
     def test_hint_echo_guard_off_is_silent(self):
         self.env["AISIS_STT_HINT_ECHO"] = "0"
         with self.assertLogs("aisis.stt", level="INFO") as logs:

@@ -20,6 +20,13 @@ from urllib.error import HTTPError
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@lru_cache(maxsize=1)
+def ffmpeg_has_theora():
+    listing = subprocess.run([os.environ.get("FFMPEG", "ffmpeg"), "-hide_banner", "-encoders"],
+        capture_output=True, text=True, check=False, timeout=10).stdout
+    return "libtheora" in listing
+
+
 def load_module():
     paths = [Path(__file__).resolve().parent / "announcement_cache.py",
         ROOT / "announcement_cache.py", ROOT / "services/yandex-station/code/announcement_cache.py",
@@ -84,6 +91,9 @@ class CacheTests(unittest.TestCase):
             module.validate_audio(audio, {"sha256": hashlib.sha256(audio).hexdigest(), "duration": 0.8})
 
     def test_non_audio_ogg_stream_is_rejected(self):
+        # CI installs a full ffmpeg, so a missing encoder there is a failure, not a skip.
+        if not ffmpeg_has_theora() and not os.environ.get("CI"):
+            self.skipTest("this ffmpeg build has no libtheora encoder, which the Opus+Theora fixture needs")
         module = load_module()
         audio = subprocess.run([os.environ.get("FFMPEG", "ffmpeg"), "-v", "error",
             "-f", "lavfi", "-i", "sine=duration=0.5:sample_rate=48000",

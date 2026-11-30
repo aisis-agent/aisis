@@ -38,7 +38,8 @@ intents:
     slots:
       level: {type: number, range: [0, 10], required: true, ask: "Какую громкость поставить?"}
       # a `text` slot may also say `no_time: true` (a value holding «через <duration>» is no reading) and
-      # `reject: [word, ..]` (a value made only of those words is no reading): reminder.in uses both
+      # `reject: [word, ..]` (a value made only of those words is no reading): reminder.in uses both; `infinitive: true` (the value opens
+      # with a verb infinitive: reminder.offer, whose only outcome is a question)
     patterns: ["{set_verb}? громкост* (на|до)? {level}"]
     guards: [not_question]     # not_negated | not_question | is_question | has:<set> | not_has:<set> (any word in a lexicon set);
                                # acting tiers (execute, confirm) get not_negated by default
@@ -122,7 +123,7 @@ intent inside each of its contexts with the context's `sample` values.
 otherwise real intents (priority >= 0, compounds included) -> arithmetic -> weather -> catch-alls (priority < 0). `route()` executes the decision
 (canned/reprompt lines, clock, timers, Home Assistant climate and colour, weather, music) and returns `reply | silent | volume | dialog_end | none`; every
 failure, a guessed (fuzzy/confirm) reading, or an executor owned by the quasar container is `none`, so the old path continues untouched.
-Reprompts (the catch-alls `asr.*` of tier `reprompt`; their text is built by `clarify.py`, never a request to repeat: the likeliest action as a question, else what was heard and the kinds of action of this home) are said once a minute per station: a second miss goes to the brain. The catch-alls (priority < 0) are also skipped while the last line to the
+Reprompts (the catch-alls `asr.*` of tier `reprompt`; their text is built by `clarify.py`, never a request to repeat: the likeliest action as a question, else what was heard and the short question «что сделать?»; no list of what could be done) are said once a minute per station: a second miss goes to the brain. The catch-alls (priority < 0) are also skipped while the last line to the
 station was a question the **brain** asked («Рассказать подробнее?»): «да», «про собак» are the brain's to continue. The mark lasts five minutes
 (`BRAIN_QUESTION_WINDOW_S`: the brain's text is ready long before it is spoken; lines the hook or the quasar layer answer never reach
 `note_reply`, so only a clock bounds it) or until the next line of any kind replaces it. The adapter tells the router which
@@ -151,9 +152,15 @@ that heard it (the HA area of the station's `media_player`, the way the overlay'
 not tell is asked for the room, never given the living room. Area names reach the Home Assistant template only as an escaped string literal.
 
 An air conditioner that is **off** is switched on by every climate command that reaches the adapter (`ha.climate`, `ha.climate_delta`; ticket
-195): a mode phrase sets that mode, a setpoint or «теплее»/«холоднее» starts the unit first (heat or cool by where the setpoint sits against the
-room temperature when that is a degree or more away, else the mode the unit reports as `last_hvac_mode`, else automatic), and «включи кондиционер»
-without a mode or temperature starts it in its last mode (a unit that already runs gets no call and the answer says so). The unit is read before
+195): a mode phrase sets that mode, a setpoint or «теплее»/«холоднее» starts the unit first, and «включи кондиционер» without a mode or temperature
+starts it (a unit that already runs gets no call and the answer says so). **The mode of a unit that is switched on without one**, in this order:
+for a setpoint, heat or cool by where the setpoint sits against the room temperature when the unit reports it and it is a degree or more away; heat
+when the outdoor temperature of the home's `weather.*` entity is at most 10 °C, cool when it is at least 25 °C (the heating season, so a stale
+`last_hvac_mode` of «cool» does not start cooling in November); the way a «теплее»/«холоднее» asks to go (before the season); the mode the unit reports as `last_hvac_mode` (when the weather is between 10 and 25 °C or unknown, a stale `cool` there still wins); automatic; the first mode it has. Cool is
+never forced. **A unit named by its number** («включи кондиционер два», «включи второй кондиционер», `climate.unit`; «выключи кондиционер два»,
+`climate.unit_off`) is that unit whatever room the speaker stands in: the number is the one that ends the unit's name in Home Assistant («Кондей 2»,
+else the `_2` of the entity id); a number no unit carries, or two units carry, is answered like the room question («Кондиционера с таким номером нет.
+Назови комнату или номер в команде.», «Какой именно? Назови комнату вместо номера.») and no call. The unit is read before
 the command (the cached list of states may be a minute old) and read back after it: the answer is spoken from the state read back («Кондиционер
 включён на обогрев, 23 градуса.»), a unit that does not show the command is «команду отправил, но не вижу, чтобы устройство её выполнило», an
 unreadable one «не получилось проверить». These intents are `phase: post`: the quasar container answers its own AC phrases first («включи
@@ -202,7 +209,7 @@ configured is declined. The measurement assumes the full production configuratio
 only the private data (`intents-ru.jsonl`) and the dialog runner stay in the private corpus dir.
 The [isolated corpus protocol](../../corpus-runner/README.md) hashes those fixtures
 together with the maintained runner, `expected_kind.mjs` and the isolated adapter
-checker. It runs all original cases through native RunPod, checking the three
+checker. It runs all original cases through native RunPod or the pinned GitHub Actions workflow, checking the three
 exact reminder execute contracts in the adapter before requiring their strict
 fast-layer fallback. `deploy.sh` verifies the real receipt and exact
 source/runtime/image bindings at each stage and idle-production gate; it neither
@@ -298,6 +305,12 @@ python3 -m intent_grammar nightly status                                      # 
 python3 -m intent_grammar nightly morning                                     # hand the night's hatch requests to the owner through the harness
 python3 -m intent_grammar nightly label "<phrase>" <TRUTH>                    # queue an owner label for the real corpus
 ```
+
+The loop host's `python3` is not CI's (3.14, no aiohttp), so the loop's test step is `services/yandex-station/code/run_grammar_tests.sh`: it runs
+`test_intent_grammar test_intent_route` (or the modules given as arguments) under Python 3.12 with the hash-pinned `scripts/requirements-ci.txt`
+through `uv`, which builds and caches the environment itself. The loop reports through `task comment 164`; a night with no proposal removes its clean
+worktree with `rig worktree remove intent-nightly-<date>`. `answered_without_model_share` counts a brain-layer row as answered only when its decision is a real
+intent: `asr.*` and `refuse.unknown` decisions stay open, exactly like rows with no decision.
 
 Every night at 03:30 (`systemd/aisis-intent-nightly.timer`, `Persistent=true` so a missed night runs at the next boot; `systemd/aisis-intent-nightly.service` runs `nightly run`):
 

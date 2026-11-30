@@ -13,7 +13,7 @@ flowchart TB
   subgraph S_QUASAR["3 QUASAR server (TypeScript): API, uniproxy, fast intents"]
     direction LR
     QCORE[["<b>quasar-server core</b><br/>fork of v3rt3p/quasar-server<br/>fefcd58 + patched files"]]
-    QFAST["<b>fast-intent layer</b><br/>own, not in git (#108)"]
+    QFAST["<b>fast-intent layer</b><br/>ASR repair (ASR_CORRECT, on by default): /asr/correct before /processor<br/>own; history in the aisis-quasar fork (#108)"]
     QHOOK["<b>grammar hook + overlays</b><br/>speaker-room, weather-via-cli, volume-zero"]
     PG(["<b>postgres 17.6</b> :31119"])
   end

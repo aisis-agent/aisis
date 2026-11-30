@@ -1256,7 +1256,7 @@ def render_md(rep: dict) -> str:
     for title, src, with_type in (("Laya / Jev with the 7 task types (probability below the threshold means escalate)", cl, True),
                                   ("Laya / Jev with the 4 routes (deterministic / fast / reprompt / escalate)", rep.get("classifiers_route", {}), False)):
         cr = [(m, v) for m, v in src.items() if v.get("by_threshold")]
-        table(title, ["classifier", "threshold", "type acc (7)", "route acc (4)", "wrongly fast on escalate (of 71)", "reprompt sent to fast (of 30)", "deterministic recall", "latency p50 / p95 ms"],
+        table(title, ["classifier", "threshold", "type acc (7)", "route acc (4)", "wrongly fast on escalate (of 68)", "reprompt sent to fast (of 30)", "deterministic recall", "latency p50 / p95 ms"],
               [(MODEL_LABEL[m], t, pc(b["type_acc"]) if with_type else "-", pc(b["route_acc"]), b["false_fast_on_escalate"], b["reprompt_to_fast"],
                 pc(b["deterministic_recall"]), pr(v["lat"])) for m, v in cr for t, b in v["by_threshold"].items()])
         for m, v in src.items():

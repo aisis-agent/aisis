@@ -455,6 +455,164 @@ class AirConditionerOff(Base):
         self.assertEqual(await a.run("ha.climate", {"room": "living", "mode": None, "temperature": 23}), ha_actions.REPLY_NOT_CONFIRMED)
 
 
+def weather(temperature, state="clear-night", unit="°C"):
+    return {"entity_id": "weather.home", "state": state, "attributes": {"temperature": temperature, "temperature_unit": unit}}
+
+
+class AirConditionerByNumber(Base):
+    """Clip 20261130T014003-4a5483: «Включи кондиционер два.» started unit 1 (the container ignored the number). A spoken unit number is the
+    unit it names, whatever room the speaker stands in; a number no unit carries (or two units carry) is a question, never a guess."""
+
+    async def say(self, args, executor="ha.climate", station=STUDIO, **kw):
+        a = self.make(**kw)
+        return await a.run(executor, {"room": None, "mode": None, "temperature": None, **args}, station)
+
+    def called(self):
+        return {body["entity_id"] for _, body in self.svc()}
+
+    async def test_unit_two_is_the_second_unit_from_a_room_that_has_no_air_conditioner(self):
+        reply = await self.say({"unit": "2"})
+        self.assertEqual(self.svc(), [("climate/set_hvac_mode", {"entity_id": "climate.kondei_2", "hvac_mode": "auto"})])
+        self.assertEqual(reply, "Кондиционер включён в автоматическом режиме, 22 градуса.")
+
+    async def test_a_spoken_ordinal_is_the_same_unit_and_a_speaker_without_a_room_is_not_asked(self):
+        await self.say({"nth": "2"}, station=None)
+        self.assertEqual(self.called(), {"climate.kondei_2"})
+
+    async def test_unit_one_is_the_first_unit_and_never_the_second(self):
+        states = [climate("climate.kondei_1", state="off", last_hvac_mode="heat"), climate("climate.kondei_2", state="off")]
+        reply = await self.say({"unit": "1"}, states=states)
+        self.assertEqual(self.svc(), [("climate/set_hvac_mode", {"entity_id": "climate.kondei_1", "hvac_mode": "heat"})])
+        self.assertEqual(reply, "Кондиционер включён на обогрев, 24 градуса.")
+
+    async def test_a_running_unit_that_was_named_is_left_alone_and_the_other_one_is_not_touched(self):
+        reply = await self.say({"unit": "1"})
+        self.assertEqual(self.svc(), [])
+        self.assertEqual(reply, "Кондиционер уже включён: охлаждение, 24 градуса.")
+
+    async def test_the_number_is_read_from_the_name_the_owner_sees_before_the_entity_id(self):
+        states = [climate("climate.zal", state="off", friendly_name="Кондей 2"), climate("climate.kondei_2", state="off", friendly_name="Кондей 1")]
+        await self.say({"unit": "2"}, states=states)
+        self.assertEqual(self.called(), {"climate.zal"})
+
+    async def test_the_mode_and_setpoint_of_the_phrase_go_to_the_named_unit_only(self):
+        await self.say({"unit": "2", "mode": "heat", "temperature": 26})
+        self.assertEqual(self.svc(), [("climate/set_hvac_mode", {"entity_id": "climate.kondei_2", "hvac_mode": "heat"}),
+                                      ("climate/set_temperature", {"entity_id": "climate.kondei_2", "temperature": 26})])
+
+    async def test_a_number_no_unit_carries_is_answered_like_the_room_question_and_nothing_is_sent(self):
+        reply = await self.say({"unit": "3"})
+        self.assertEqual(reply, "Кондиционера с таким номером нет. Назови комнату или номер в команде.")
+        self.assertEqual(self.svc(), [])
+
+    async def test_a_number_two_units_carry_is_asked_about_and_nothing_is_sent(self):
+        states = [climate("climate.kondei_2", state="off"), climate("climate.attic_2", state="off")]
+        reply = await self.say({"unit": "2"}, states=states)
+        self.assertEqual(reply, "Какой именно? Назови комнату вместо номера.")
+        self.assertEqual(self.svc(), [])
+
+    async def test_a_named_unit_that_is_unavailable_is_not_replaced_by_another(self):
+        states = [climate("climate.kondei_1"), climate("climate.kondei_2", state="unavailable")]
+        reply = await self.say({"unit": "2"}, states=states)
+        self.assertEqual(reply, ha_actions.REPLY_CLIMATE_UNAVAILABLE)
+        self.assertEqual(self.svc(), [])
+
+    async def test_a_stale_unavailable_duplicate_does_not_make_a_number_ambiguous(self):
+        states = [climate("climate.kondei_2", state="off"), climate("climate.old_kondei_2", state="unavailable")]
+        await self.say({"unit": "2"}, states=states)
+        self.assertEqual(self.svc()[0], ("climate/set_hvac_mode", {"entity_id": "climate.kondei_2", "hvac_mode": "auto"}))
+        self.assertTrue(all(body["entity_id"] == "climate.kondei_2" for _, body in self.svc()))
+
+    async def test_turning_off_the_named_unit_leaves_the_other_one(self):
+        reply = await self.say({"unit": "1"}, executor="ha.climate_off")
+        self.assertEqual(self.svc(), [("climate/set_hvac_mode", {"entity_id": "climate.kondei_1", "hvac_mode": "off"})])
+        self.assertEqual(reply, "Кондиционер выключен.")
+
+    async def test_turning_off_a_unit_that_is_off_calls_nothing(self):
+        reply = await self.say({"unit": "2"}, executor="ha.climate_off")
+        self.assertEqual(self.svc(), [])
+        self.assertEqual(reply, "Кондиционер уже выключен.")
+
+    async def test_turning_off_a_number_no_unit_carries_is_answered_like_the_room_question(self):
+        reply = await self.say({"unit": "3"}, executor="ha.climate_off")
+        self.assertEqual(reply, "Кондиционера с таким номером нет. Назови комнату или номер в команде.")
+        self.assertEqual(self.svc(), [])
+
+    async def test_a_turn_off_that_the_unit_does_not_show_is_not_reported_as_done(self):
+        reply = await self.say({"unit": "1"}, executor="ha.climate_off", apply=False)
+        self.assertEqual(reply, ha_actions.REPLY_NOT_CONFIRMED)
+
+
+class AirConditionerSeason(Base):
+    """«включи кондиционер» without a mode never defaults to cooling. The mode of a unit that is off: the one the phrase names, else (for a
+    setpoint) heat or cool by the setpoint against the room, else heat when it is cold outside (at most 10 degrees) or cool when it is hot
+    (at least 25), else the one the unit ran last, else automatic."""
+
+    def unit(self, **attrs):
+        return [climate("climate.kondei_1", state="off", **{"current_temperature": None, "temperature": 22, **attrs})]
+
+    async def bare(self, outside, **attrs):
+        a = self.make(states=self.unit(**attrs) + ([] if outside is None else [outside]))
+        reply = await a.run("ha.climate", {"room": "living", "mode": None, "temperature": None})
+        return reply, [body["hvac_mode"] for _, body in self.svc() if "hvac_mode" in body]
+
+    async def test_cold_outside_starts_heating(self):
+        reply, modes = await self.bare(weather(-2.2))
+        self.assertEqual((modes, reply), (["heat"], "Кондиционер включён на обогрев, 22 градуса."))
+
+    async def test_cold_outside_beats_a_stale_last_mode(self):
+        """The container's old handler left every unit in «cool»: that is no reason to cool in November."""
+        self.assertEqual((await self.bare(weather(-2.2), last_hvac_mode="cool"))[1], ["heat"])
+
+    async def test_hot_outside_starts_cooling_even_after_a_heating_run(self):
+        self.assertEqual((await self.bare(weather(31), last_hvac_mode="heat"))[1], ["cool"])
+
+    async def test_mild_weather_keeps_the_mode_the_unit_ran_last_else_automatic(self):
+        self.assertEqual((await self.bare(weather(18), last_hvac_mode="cool"))[1], ["cool"])
+        self.assertEqual((await self.bare(weather(18)))[1], ["auto"])
+
+    async def test_a_delta_phrase_points_the_mode_the_way_it_goes_even_against_the_season(self):
+        """«сделай холоднее» wakes an off unit in cool and «теплее» in heat, whatever the weather outside (review finding: the season
+        rule must not answer a request for colder with heating)."""
+        a = self.make(states=self.unit(temperature=24) + [weather(-5)])
+        await a.run("ha.climate_delta", {"room": "living", "direction": -1, "delta": None})
+        self.assertEqual(self.svc()[0][1]["hvac_mode"], "cool")
+        a = self.make(states=self.unit(temperature=24) + [weather(31)])
+        await a.run("ha.climate_delta", {"room": "living", "direction": 1, "delta": None})
+        self.assertEqual(self.svc()[0][1]["hvac_mode"], "heat")
+
+    async def test_a_delta_phrase_points_the_mode_the_way_it_goes_even_against_the_room_reading(self):
+        """The new setpoint of «холоднее» (23) is still above the room (21): the setpoint rule would heat; «теплее» in a hot room the reverse."""
+        a = self.make(states=self.unit(temperature=24, current_temperature=21))
+        await a.run("ha.climate_delta", {"room": "living", "direction": -1, "delta": None})
+        self.assertEqual(self.svc()[0][1]["hvac_mode"], "cool")
+        a = self.make(states=self.unit(temperature=24, current_temperature=27))
+        await a.run("ha.climate_delta", {"room": "living", "direction": 1, "delta": None})
+        self.assertEqual(self.svc()[0][1]["hvac_mode"], "heat")
+
+    async def test_an_outdoor_temperature_that_cannot_be_used_is_ignored(self):
+        for outside in (None, weather(-2.2, state="unavailable"), weather(-2.2, unit="°F"), weather(None)):
+            with self.subTest(outside=outside):
+                self.assertEqual((await self.bare(outside))[1], ["auto"])
+
+    async def test_a_setpoint_with_no_room_reading_follows_the_season_too(self):
+        a = self.make(states=self.unit() + [weather(-2.2)])
+        await a.run("ha.climate", {"room": "living", "mode": None, "temperature": 25})
+        self.assertEqual(self.svc()[0], ("climate/set_hvac_mode", {"entity_id": "climate.kondei_1", "hvac_mode": "heat"}))
+
+    async def test_the_season_never_picks_a_mode_the_unit_does_not_have(self):
+        reply, modes = await self.bare(weather(-2.2), hvac_modes=["off", "cool", "auto"])
+        self.assertEqual(modes, ["auto"])
+
+    async def test_the_named_mode_and_the_room_reading_still_come_first(self):
+        a = self.make(states=self.unit(current_temperature=30) + [weather(-2.2)])
+        await a.run("ha.climate", {"room": "living", "mode": None, "temperature": 18})
+        self.assertEqual(self.svc()[0][1]["hvac_mode"], "cool")      # setpoint 18 against a 30 degree room
+        a = self.make(states=self.unit() + [weather(31)])
+        await a.run("ha.climate", {"room": "living", "mode": "heat", "temperature": None})
+        self.assertEqual(self.svc()[0][1]["hvac_mode"], "heat")
+
+
 
 class Lights(Base):
     async def test_colour_named_only_on_colour_lamps(self):
