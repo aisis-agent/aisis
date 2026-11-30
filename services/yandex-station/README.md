@@ -103,6 +103,16 @@ aisis-quasar, tagged and pinned in `quasar-source.lock`;
 `overlays/speaker-room/run_tests.sh` runs `tests/*.mts` against the overlay applied to the baseline container's sources,
 in scratch containers with no network.
 
+**Which air conditioner, which mode.** A unit named by its number («включи кондиционер два», «включи второй кондиционер», «выключи кондей 1»)
+is that unit, whatever room the speaker stands in; the number is the one that ends the unit's name in Home Assistant («Кондей 2», else `_2` of
+the entity id). A number no unit carries is answered like the room question («Кондиционера с таким номером нет. Назови комнату или номер в
+команде.») and no call is made. The container ignores a number (it picks an AC by room words, else the first unit, and starts every turn-on in
+cool; clip `20261130T014003-4a5483`), so the `overlays/ac-defer-to-adapter` overlay hands every phrase that names a unit by its number to the
+adapter (`ha_actions.py`, `climate.unit`, `climate.unit_off`), also in a turn of several sentences. A unit that is switched on without a mode is
+not forced into cool: the mode of the phrase, for a setpoint heat or cool against the room temperature, the way a «теплее»/«холоднее»
+asks to go, heat at most 10 °C and cool at least 25 °C outdoors (the home's `weather.*` entity), the unit's `last_hvac_mode`, automatic
+(`ha_actions.py` docstring; `intent_grammar/README.md`).
+
 One-time setup on the host: `scripts/install-weather-cli.sh` (clones weather-cli to `~/xp/weather-cli`, links
 `~/.local/bin/weather`, writes `~/.config/weather-cli/config.json` from `WEATHER_LAT/LON/TZ` when given, otherwise
 weather-cli takes the Home Assistant home zone; idempotent, `--check` reports drift). The adapter finds the CLI

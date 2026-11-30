@@ -152,9 +152,15 @@ that heard it (the HA area of the station's `media_player`, the way the overlay'
 not tell is asked for the room, never given the living room. Area names reach the Home Assistant template only as an escaped string literal.
 
 An air conditioner that is **off** is switched on by every climate command that reaches the adapter (`ha.climate`, `ha.climate_delta`; ticket
-195): a mode phrase sets that mode, a setpoint or «теплее»/«холоднее» starts the unit first (heat or cool by where the setpoint sits against the
-room temperature when that is a degree or more away, else the mode the unit reports as `last_hvac_mode`, else automatic), and «включи кондиционер»
-without a mode or temperature starts it in its last mode (a unit that already runs gets no call and the answer says so). The unit is read before
+195): a mode phrase sets that mode, a setpoint or «теплее»/«холоднее» starts the unit first, and «включи кондиционер» without a mode or temperature
+starts it (a unit that already runs gets no call and the answer says so). **The mode of a unit that is switched on without one**, in this order:
+for a setpoint, heat or cool by where the setpoint sits against the room temperature when the unit reports it and it is a degree or more away; heat
+when the outdoor temperature of the home's `weather.*` entity is at most 10 °C, cool when it is at least 25 °C (the heating season, so a stale
+`last_hvac_mode` of «cool» does not start cooling in November); the way a «теплее»/«холоднее» asks to go (before the season); the mode the unit reports as `last_hvac_mode` (when the weather is between 10 and 25 °C or unknown, a stale `cool` there still wins); automatic; the first mode it has. Cool is
+never forced. **A unit named by its number** («включи кондиционер два», «включи второй кондиционер», `climate.unit`; «выключи кондиционер два»,
+`climate.unit_off`) is that unit whatever room the speaker stands in: the number is the one that ends the unit's name in Home Assistant («Кондей 2»,
+else the `_2` of the entity id); a number no unit carries, or two units carry, is answered like the room question («Кондиционера с таким номером нет.
+Назови комнату или номер в команде.», «Какой именно? Назови комнату вместо номера.») and no call. The unit is read before
 the command (the cached list of states may be a minute old) and read back after it: the answer is spoken from the state read back («Кондиционер
 включён на обогрев, 23 градуса.»), a unit that does not show the command is «команду отправил, но не вижу, чтобы устройство её выполнило», an
 unreadable one «не получилось проверить». These intents are `phase: post`: the quasar container answers its own AC phrases first («включи

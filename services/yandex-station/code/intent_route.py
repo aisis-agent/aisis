@@ -63,7 +63,7 @@ WEEKDAYS = ("понедельник", "вторник", "среда", "четв�
 
 # Executors the adapter runs itself; everything else belongs to the quasar container (or is only a skill label).
 ADAPTER_EXECUTORS = frozenset(("clock.say", "clock.date", "dialog.repeat_last", "timer.start", "timer.cancel",
-                               "timer.remaining", "alarm.set", "alarm.cancel", "reminder.cancel", "ha.climate", "ha.climate_delta",
+                               "timer.remaining", "alarm.set", "alarm.cancel", "reminder.cancel", "ha.climate", "ha.climate_delta", "ha.climate_off",
                                "ha.light_color", "ha.light_brightness", "ha.climate_status", "skill.math", "skill.weather", "skill.capabilities"))
 TIMER_PREFIXES = ("timer.", "alarm.", "reminder.")   # the executors that need the TimerBook
 VOLUME_EXECUTORS = frozenset(("speaker.volume", "speaker.volume_delta"))

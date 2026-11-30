@@ -11,12 +11,16 @@ reported as «умный дом перезагружается». The adapter al
 The one change: `decideFastIntent` of `backend/ha-intents.ts` returns the `llm` tier for a single-sentence turn that would turn ON
 or set a climate entity when the adapter's `climate.set` rule parses the WHOLE phrase (кондиционер or кондей, the words the adapter
 grammar knows and `music-parse.ts` keeps out of music searches, with the verb, room, mode and temperature words of that rule). The
-turn then continues to the brain tier, where the adapter's grammar route runs it. Not handed over (they keep their quasar
-behaviour): turning the AC OFF (the adapter grammar has no AC-off rule), the cut-off reprompt («включи кондиционер на»), state
-answers, the bare «кондиционер на втором этаже» question (the adapter has no two-turn clarification), phrases with extra words or a
-second clause («… сейчас», «… в режиме обогрева», «… потом включи свет»), multi-sentence turns (the adapter matches whole
-utterances), and every phrase without those words («сплит», «кондер» or a misheard «кондицинер» would be taken for a music
-title once handed over).
+turn then continues to the brain tier, where the adapter's grammar route runs it. A phrase that names an air conditioner by its
+NUMBER («включи кондиционер два», «выключи второй кондиционер», «включи кондиционер два сейчас») is handed over whatever the verb
+and the rest of the phrase say (incident 2026-11-30 01:40: the container ignores the number, takes the first unit and starts it in
+COOL): the adapter's `climate.unit` / `climate.unit_off` rules act on that unit, and a number-phrase they do not parse whole ends in
+«Такого устройства я не знаю» with no call. Not handed over (they keep their quasar behaviour): turning the AC OFF without a number
+(the adapter has no AC-off rule for a room), the cut-off reprompt («включи кондиционер на»), state answers, the bare «кондиционер на
+втором этаже» question (the adapter has no two-turn clarification), phrases with extra words or a second clause and no number
+(«… сейчас», «… в режиме обогрева», «… потом включи свет»), multi-sentence turns that name no unit (one that names a unit by its
+number anywhere is handed over whole; the adapter matches whole utterances), and every phrase without those words («сплит»,
+«кондер» or a misheard «кондицинер» would be taken for a music title once handed over).
 
     prepare_overlay.py --baseline ha-intents.ts --output-dir NEW_DIRECTORY
 
@@ -33,7 +37,7 @@ import sys
 from pathlib import Path
 
 BASELINE_SHA256 = "95956ee643e222f4afa9925be39ec67112341e710730c6662d1bdd0a6fc408d8"
-PATCHED_SHA256 = "7c2022233bb0dbba823e550518756f00af28b8e8dedb5dce08973df3a319ad4f"
+PATCHED_SHA256 = "1bd1032411dcd7dc902b6d3da6c2b31eab4ea8f0e3bb10193b57dd594385477b"
 
 BEFORE = """\
 export function decideFastIntent (rawText: string, reg: HaRegistry, defaultArea: string = DEFAULT_AREA): FastDecision {
@@ -41,17 +45,28 @@ export function decideFastIntent (rawText: string, reg: HaRegistry, defaultArea:
 """
 
 AFTER = """\
-// The adapter's climate.set rule (intent_grammar/grammar/ru.yaml) matches a WHOLE utterance of these shapes. Anything else holding
-// an AC word («включи кондиционер сейчас», «… в режиме обогрева») ends in «Такого устройства я не знаю» with no call to the unit,
-// so only phrases made of exactly these words are handed over; the rest keeps the quasar path.
+// The adapter's climate rules (intent_grammar/grammar/ru.yaml: climate.set, climate.unit, climate.unit_off) match a WHOLE utterance of
+// these shapes. Anything else holding an AC word («включи кондиционер сейчас», «… в режиме обогрева») ends in «Такого устройства я не
+// знаю» with no call to the unit, so only phrases made of exactly these words are handed over; the rest keeps the quasar path.
 const AC_WORD = '(?:кондиционер|кондей)[а-я]*'
 const AC_ON_VERB = '(?:включи|включай|включить|зажги|засвети|вруби|запусти|запускай)'
 const AC_SET_VERB = '(?:сделай|поставь|установи|выставь|поменяй|переключи|настрой|наставь|настроить)'
 const AC_ROOM = '(?:гостин[а-я]*|кухн[а-я]*|спальн[а-я]*|студи[а-я]*|прихож[а-я]*|втор[а-я]* этаж[а-я]*|наверху|наверх)'
 const AC_MODE = '(?:(?:обогрев|нагрев|отоплени|тепл|охлажд|холод|прохлад|осушени|сушк|вентиляц|автоматическ)[а-я]*|осуши|вентилятор|авто)'
 const AC_TEMP = '(?:(?:1[6-9]|2[0-9]|30|двадцать(?: (?:один|одну|два|две|три|четыре|пять|шесть|семь|восемь|девять))?|тридцать|шестнадцать|семнадцать|восемнадцать|девятнадцать)(?: градус[а-я]*)?)'
+// A unit named by its number (the adapter's ac_units and ac_nth): after the noun a digit, a number word or an ordinal, before it an ordinal.
+const AC_ORD = '(?:перв|втор|трет|четверт|пят|шест|седьм|восьм|девят|десят)'
+// «пять», «шестнадцать», «пятьдесят» are cardinals, not ordinals: the stems stop before «ь» and «надцат».
+const AC_ORDINAL = AC_ORD + '(?!надцат|ь)[а-я]*'
+const AC_UNIT = '(?:номер )?(?:[1-9]|один|одна|одну|два|две|три|четыре|пять|шесть|семь|восемь|девять|' + AC_ORDINAL + ')'
 const AC_ON_PHRASE = new RegExp(`^${AC_ON_VERB} ${AC_WORD}(?: (?:в|на))?(?: ${AC_ROOM})?(?: (?:на|в))?(?: ${AC_MODE})?(?: ${AC_TEMP})?$`)
 const AC_SET_PHRASE = new RegExp(`^(?:${AC_SET_VERB} )?${AC_WORD}(?: (?:в|на))?(?: ${AC_ROOM})?(?: (?:на|в))?(?: ${AC_MODE}(?: ${AC_TEMP})?| ${AC_TEMP})$`)
+const AC_UNIT_ON_PHRASE = new RegExp(`^${AC_ON_VERB} (?:${AC_WORD} ${AC_UNIT}|${AC_ORDINAL} ${AC_WORD})(?: (?:на|в))?(?: ${AC_MODE})?(?: ${AC_TEMP})?$`)
+const AC_UNIT_SET_PHRASE = new RegExp(`^(?:${AC_SET_VERB} )?(?:${AC_WORD} ${AC_UNIT}|${AC_ORDINAL} ${AC_WORD})(?: (?:на|в))?(?: ${AC_MODE}(?: ${AC_TEMP})?| ${AC_TEMP})$`)
+// Whatever else a phrase says, an AC word followed by a digit 1-9, a number word or an ordinal word, or preceded by one, names a unit by
+// its number: the container resolves an AC by room words only, ignores the number and would run it on the first unit. A number followed
+// by «этаж» is the floor the room names («кондиционер второго этажа»), not a unit number.
+const AC_NUMBERED = new RegExp(`(?:^| )(?:${AC_WORD} ${AC_UNIT}(?! ?этаж)|${AC_ORDINAL} ${AC_WORD})(?: |$)`)
 // The adapter drops its lexicon's fillers anywhere and its lead-in and wake words at the edges before matching (normalize.py), so
 // «включи, пожалуйста, кондиционер на втором этаже на обогрев» is the same phrase for it. The same words are dropped here.
 const AC_FILLERS = new Set(['пожалуйста', 'плиз', 'вот', 'же', 'значит', 'короче', 'типа'])
@@ -65,23 +80,34 @@ function adapterOwnsAcPhrase (words: string[]): boolean {
   while (first < last && AC_EDGE_WORDS.has(spoken[first])) first++
   while (last > first && AC_EDGE_WORDS.has(spoken[last - 1])) last--
   const phrase = spoken.slice(first, last).join(' ')
-  return AC_ON_PHRASE.test(phrase) || AC_SET_PHRASE.test(phrase)
+  return AC_ON_PHRASE.test(phrase) || AC_SET_PHRASE.test(phrase) || AC_UNIT_ON_PHRASE.test(phrase) || AC_UNIT_SET_PHRASE.test(phrase)
+}
+
+function namesAcUnit (words: string[]): boolean {
+  return AC_NUMBERED.test(words.filter(word => !AC_FILLERS.has(word)).join(' '))
 }
 
 export function decideFastIntent (rawText: string, reg: HaRegistry, defaultArea: string = DEFAULT_AREA): FastDecision {
   const sentences = splitSentences(rawText)
-  // Air conditioning is switched on or set by the adapter (ac-defer-to-adapter overlay): its grammar reads the floor and the mode
-  // from the phrase, its executor verifies the unit. The container's own handlers started every unit in COOL and did not know
-  // «на обогрев». A single-sentence turn that would turn on or set a climate entity goes on to the brain tier only when the
-  // adapter grammar parses the whole phrase (adapterOwnsAcPhrase). Not handed over: turning the AC OFF (no such rule in the
-  // adapter), the cut-off reprompt, state answers, a bare «кондиционер на втором этаже» question (no two-turn clarification in
-  // the adapter), «включи наверху кондиционер» (room before the AC word), extra words or a second clause («… сейчас», «… в режиме
-  // обогрева», «… потом включи свет»), and multi-sentence turns (the adapter matches whole utterances); they keep the quasar path.
+  // A turn of several sentences that names a unit by its number (also when the number is its own sentence: «включи кондиционер. два.») goes to the adapter as a whole: the sentence loop
+  // below would run the container's own handler on that sentence (the first unit, started in cool).
+  if (sentences.length > 1 && namesAcUnit(tokenize(normalize(rawText)))) return { tier: 'llm' }
+  // Air conditioning is switched on, off or set by the adapter (ac-defer-to-adapter overlay): its grammar reads the unit (the floor or
+  // the number) and the mode from the phrase, its executor verifies the unit. The container's own handlers started every unit in COOL,
+  // did not know «на обогрев» and ignored a unit number («включи кондиционер два» ran on unit 1). A single-sentence turn that would
+  // turn on or set a climate entity goes on to the brain tier when the adapter grammar parses the whole phrase (adapterOwnsAcPhrase);
+  // one that names a unit by its number goes on whatever the verb and the rest say (namesAcUnit): the adapter acts on that unit or
+  // refuses. Not handed over: turning the AC OFF without a number (no such rule in the adapter), the cut-off reprompt, state answers,
+  // a bare «кондиционер на втором этаже» question (no two-turn clarification in the adapter), «включи наверху кондиционер» (room before
+  // the AC word), extra words or a second clause without a number («… сейчас», «… в режиме обогрева», «… потом включи свет»), and
+  // multi-sentence turns (the adapter matches whole utterances); they keep the quasar path.
   if (sentences.length <= 1) {
     const local = decideSentence(rawText, reg, defaultArea)
-    if ((local.tier === 'execute' || local.tier === 'confirm') && local.resolved.type === 'device' && local.resolved.device.kind !== 'off' &&
-      local.resolved.device.targets.some(entityId => entityId.startsWith('climate.')) &&
-      adapterOwnsAcPhrase(tokenize(normalize(rawText)))) return { tier: 'llm' }
+    if ((local.tier === 'execute' || local.tier === 'confirm') && local.resolved.type === 'device' &&
+      local.resolved.device.targets.some(entityId => entityId.startsWith('climate.'))) {
+      const words = tokenize(normalize(rawText))
+      if (namesAcUnit(words) || (local.resolved.device.kind !== 'off' && adapterOwnsAcPhrase(words))) return { tier: 'llm' }
+    }
     return local
   }
 """
