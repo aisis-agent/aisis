@@ -64,8 +64,8 @@ FIXTURES = {
     "check_reminder_layers.py": "7a3e1a4ad8721ae5a76d799d6cb168786924bfb5de033dbeaf9ddadcfc2d597a",
 }
 MAINTAINED_RUNNERS = {"run_corpus.mts", "expected_kind.mjs", "check_reminder_layers.py"}
-ADAPTER_REVISION = {"source_commit": "a48df5f531e8e1661945e3902ff7bd6e39bc347e",
-                    "source_tree": "5b8b1e35b7ce44b7905eebba5de224ea0210f28a"}
+ADAPTER_REVISION = {"source_commit": "3f6fd2747e80cf4cd23436f96ec9b7525c989baf",
+                    "source_tree": "defe77275de7b461abf7f003b1af2f397e6474f5"}
 ADAPTER_FILES = {
     "intent_grammar/__init__.py": "eacc35556edec256ac9c029ae1f2af467d7fc19bdb6a66358e9836455382f0c9",
     "intent_grammar/grammar.py": "e508ee60c51defb77f3ec1387feeaee94d3b206986f42a7a9f4311a8012feed4",
@@ -73,8 +73,8 @@ ADAPTER_FILES = {
     "intent_grammar/pattern.py": "8ced88ef290369c6dfe62cd218eb9f4faf494633e4537dbb89f3e2e514df87ed",
     "intent_grammar/numerals.py": "c1f292178318a2ee8e3d0fbb454c89d8280f43929c52fc0d98017442f87e1e9c",
     "intent_grammar/timewords.py": "008f82b0cd9641a6be127e8aa4d457775cfa6080a29b4657d6f92e90fa5e1d7b",
-    "intent_grammar/grammar/ru.json": "edadedb102734aad6838b958dadc0399814587db2ecebdba29fd3c62364952f4",
-    "intent_grammar/grammar/ru.yaml": "c13ae18cc385aaa0f5baf014e8a0e9fb43c4e11058ba608ec13a72fb49556454",
+    "intent_grammar/grammar/ru.json": "3af79df776c6ee1beccb12ff4e6304715034f4f65ce89a54ca5b6b315e0ffad3",
+    "intent_grammar/grammar/ru.yaml": "858e1e44d1ee70490f72ed54cfbb8f788555a7c446aad09c79bbb89ba8f76c6c",
 }
 SOURCE_PATHS = {
     "/src/backend/ha-intents.ts", "/src/backend/turn-memory.ts",
