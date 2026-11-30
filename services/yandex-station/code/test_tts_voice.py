@@ -1,8 +1,10 @@
 """tts_voice routing: Брачо (Fish) by default, Yandex SpeechKit only when selected, local fallback."""
 import io
+import json
 import os
 import shutil
 import stat
+import subprocess
 import tempfile
 import unittest
 import wave
@@ -197,6 +199,70 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
             json={"input": "а" * 5001, "voice": "Брачо", "response_format": "opus"})
         await self.assert_ogg(response)
         self.assertEqual(self.calls, {"fish": 1, "yandex": 0})
+
+@unittest.skipUnless(FFMPEG, "ffmpeg not installed")
+class KeylessSuccessTests(unittest.IsolatedAsyncioTestCase):
+    """The default Alice path end to end: a local uniproxy websocket answers with Ogg Opus; no Fish and no SpeechKit call is made."""
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        patcher = mock.patch.dict(os.environ, {"AISIS_CONFIG_DIR": self.tmp.name})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.calls = {"fish": 0, "yandex": 0}
+        self.generate = None
+        opus = subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "sine=duration=0.3:sample_rate=48000", "-c:a", "libopus", "-f", "ogg", "pipe:1"],
+            capture_output=True, check=True, timeout=10).stdout
+
+        async def unused(request):
+            name = "fish" if request.path == "/fish" else "yandex"
+            self.calls[name] += 1
+            return web.Response(status=500)
+
+        async def uniproxy(request):
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            async for message in ws:
+                header = json.loads(message.data)["event"]["header"]
+                if header["name"] == "Generate":
+                    self.generate = json.loads(message.data)["event"]["payload"]
+                    await ws.send_bytes(b"\x00\x00\x00\x01" + opus)
+                    await ws.send_str(json.dumps({"streamcontrol": {"reason": 0}}))
+                    break
+            await ws.close()
+            return ws
+
+        upstream = web.Application()
+        upstream.router.add_post("/fish", unused)
+        upstream.router.add_post("/yandex", unused)
+        upstream.router.add_get("/uni.ws", uniproxy)
+        self.upstream = TestServer(upstream)
+        await self.upstream.start_server()
+        self.adapter = Adapter({"AISIS_STATE_DB": self.tmp.name + "/state.db", "AISIS_ALLOWED_STATIONS": "a",
+            "AISIS_MEMORY": "0", "FFMPEG": FFMPEG, "FISH_API_KEY": "fake-fish",
+            "FISH_TTS_URL": str(self.upstream.make_url("/fish")), "YANDEX_TTS_URL": str(self.upstream.make_url("/yandex")),
+            "AISIS_UNIPROXY_URL": str(self.upstream.make_url("/uni.ws")).replace("http://", "ws://")})
+        self.client = TestClient(TestServer(self.adapter.app()))
+        await self.client.start_server()
+
+    async def asyncTearDown(self):
+        await self.client.close()
+        await self.upstream.close()
+        self.tmp.cleanup()
+
+    async def test_alice_succeeds_with_no_speechkit_key_and_calls_neither_fish_nor_speechkit(self):
+        tts_settings.update({"tts_voice": "alice"})
+        self.assertFalse(tts_settings.read_key())
+        response = await self.client.post("/v1/audio/speech", json={"input": "Привет", "voice": "Брачо", "response_format": "opus"})
+        self.assertEqual(response.status, 200)
+        ogg = await response.read()
+        self.assertTrue(ogg.startswith(b"OggS"))
+        self.assertIn(b"OpusHead", ogg[:256])
+        self.assertEqual(self.calls, {"fish": 0, "yandex": 0})
+        self.assertEqual(self.generate["text"], "Привет")
+        self.assertEqual(self.generate["voice"], tts_settings.load()["alice_voice"])
+        health = await (await self.client.get("/healthz")).json()
+        self.assertEqual((health["alice_tts"]["ok"], health["alice_tts"]["engine"], health["alice_tts"]["status"]), (True, "keyless", 200))
 
 
 if __name__ == "__main__":

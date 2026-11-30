@@ -178,8 +178,6 @@ class HaHome:
         utterance_trace.call("ha", service=f"{call.domain}.{call.service}", entity=call.entity_id, status=reply.status, verify=reply.verify,
                              ok=200 <= reply.status < 300, ms=int((time.monotonic() - started) * 1000))
         verify = (reply.verify or {}).get("result")
-        if reply.status == 202:
-            return ha_actions.REPLY_QUEUED
         if verify == "failed" or not 200 <= reply.status < 300:
             return ha_actions.REPLY_REJECTED if 400 <= reply.status < 500 else ha_actions.REPLY_NOT_CONFIRMED
         if verify == "ok":

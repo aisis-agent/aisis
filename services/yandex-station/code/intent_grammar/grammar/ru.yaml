@@ -43,6 +43,25 @@ lexicon:
     garland: [гирлянд*]
     socket: [розетк*]
   ac_words: [кондиционер*, кондей*, кондер*]
+  # An air conditioner named by its number («кондиционер два», «второй кондиционер»): digits, cardinal and ordinal words after the noun
+  # (`ac_units`), ordinals only before it (`ac_nth`: «два кондиционера» is a count, not a unit). The key is the number the executor looks for in
+  # the unit's name; a number past the units the home has gets a question there, so the numbers run to 9. Ordinals go to 4 (stems, so
+  # «шестнадцать» is never the sixth unit); the quasar overlay hands every other ordinal before the noun to the adapter, which refuses it.
+  ac_units:
+    "1": [=1, =один, =одна, =одну, перв*]
+    "2": [=2, =два, =две, втор*]
+    "3": [=3, =три, трет*]
+    "4": [=4, =четыре, четверт*]
+    "5": [=5, =пять]
+    "6": [=6, =шесть]
+    "7": [=7, =семь]
+    "8": [=8, =восемь]
+    "9": [=9, =девять]
+  ac_nth:
+    "1": [перв*]
+    "2": [втор*]
+    "3": [трет*]
+    "4": [четверт*]
   # Words before a request that answer the previous reply («Тоже неплохо. А что ты умеешь?»). They matter only in front of an
   # information request (assistant.capabilities*), never as fillers elsewhere.
   reaction: [тоже, неплохо, хорошо, отлично, нормально, прекрасно, ничего, ладно, понятно, ясно, понял, поняла, окей, ок, круто, супер,
@@ -835,6 +854,51 @@ intents:
       - {say: "кондиционер на обогрев", slots: {mode: heat}}
       - {say: "поставь кондиционер на 23", slots: {temp: 23}}
     negatives: ["какая температура на улице", "Поставить температуру 30?", "Поставить кондиционер на 25?"]
+  # «Включи кондиционер два»: the unit the number names, whatever room the speaker is in (ha_actions: one unit, or one short question when
+  # no unit has the number). Before this rule the container ran the phrase on unit 1 in cool (clip 20261130T014003-4a5483).
+  - id: climate.unit
+    tier: execute
+    labels: [CLIMATE_CMD, climate]
+    guards: [not_question]
+    slots:
+      unit: {type: ac_units}
+      nth: {type: ac_nth}
+      mode: {type: hvac_modes}
+      temp: {type: number, range: [16, 30]}
+    patterns:
+      - "{on_verb} {ac_words} номер? {unit} (на|в)? {mode}? ({temp} (градус*)?)?"
+      - "{set_verb}? {ac_words} номер? {unit} (на|в)? {mode}? {temp} (градус*)?"
+      - "{set_verb}? {ac_words} номер? {unit} (на|в)? {mode}"
+      - "{on_verb} {nth} {ac_words} (на|в)? {mode}? ({temp} (градус*)?)?"
+      - "{set_verb}? {nth} {ac_words} (на|в)? {mode}? {temp} (градус*)?"
+      - "{set_verb}? {nth} {ac_words} (на|в)? {mode}"
+    action: {executor: ha.climate, args: {unit: "$unit", nth: "$nth", mode: "$mode", temperature: "$temp"}}
+    reply: {kind: earcon}
+    examples:
+      - {say: "включи кондиционер два", slots: {unit: "2"}}
+      - {say: "включи кондиционер 2", slots: {unit: "2"}}
+      - {say: "включи второй кондиционер", slots: {nth: "2"}}
+      - {say: "включи кондей один на обогрев", slots: {unit: "1", mode: heat}}
+      - {say: "поставь кондиционер два на 24", slots: {unit: "2", temp: 24}}
+      - {say: "включи кондиционер три", slots: {unit: "3"}}
+    negatives: ["включи два кондиционера", "кондиционер 2", "Кондиционер 1 со 100", "включи кондиционер два?", "включи кондиционер двадцать два"]
+  - id: climate.unit_off
+    tier: execute
+    labels: [CLIMATE_CMD, climate]
+    guards: [not_question]
+    slots:
+      unit: {type: ac_units}
+      nth: {type: ac_nth}
+    patterns:
+      - "{off_verb} {ac_words} номер? {unit}"
+      - "{off_verb} {nth} {ac_words}"
+    action: {executor: ha.climate_off, args: {unit: "$unit", nth: "$nth"}}
+    reply: {kind: earcon}
+    examples:
+      - {say: "выключи кондиционер два", slots: {unit: "2"}}
+      - {say: "выключи второй кондиционер", slots: {nth: "2"}}
+      - {say: "отключи кондей 1", slots: {unit: "1"}}
+    negatives: ["выключи два кондиционера", "Выключить кондиционер два?", "не выключай кондиционер два"]
   - id: climate.warmer
     tier: execute
     labels: [CLIMATE_CMD, climate]

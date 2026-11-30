@@ -465,11 +465,12 @@ def _play_media(pid: str, media: Any) -> None:
     }, timeout=45)
 
 
-def _finish_play(record: dict[str, Any], key: str, future: concurrent.futures.Future) -> None:
+def _finish_play(record: dict[str, Any], key: str | None, future: concurrent.futures.Future) -> None:
     err = future.exception()
     if err is None:
         return
-    _cache_drop(key)
+    if key is not None:
+        _cache_drop(key)
     record.update(ok=False, err=str(err))
     _save_last(record)
     LOG.warning("music_play_failed query=%r err=%s", record.get("query"), err)
@@ -502,7 +503,7 @@ def music_play(query: str, media_type: str | None = None, player_id: str | None 
     return _start_play(record, key, matched, media, player_id, early_ack, started, cached is not None)
 
 
-def _start_play(record: dict[str, Any], key: str, matched: dict[str, Any], media: Any, player_id: str | None,
+def _start_play(record: dict[str, Any], key: str | None, matched: dict[str, Any], media: Any, player_id: str | None,
                 early_ack: bool, started: float, cached: bool) -> dict[str, Any]:
     """Queue `media` on the speaker's player; `record` becomes the last-play record."""
     try:
@@ -518,7 +519,8 @@ def _start_play(record: dict[str, Any], key: str, matched: dict[str, Any], media
         else:
             _play_media(pid, media)
     except MaError as err:
-        _cache_drop(key)
+        if key is not None:
+            _cache_drop(key)
         record.update(ok=False, matched=matched, err=str(err))
         _save_last(record)
         return {"ok": False, "err": str(err), "matched": matched}
@@ -555,8 +557,7 @@ def music_shuffle(player_id: str | None = None, early_ack: bool = True) -> dict[
     matched = {"score": 1.0, "media_type": "track", "name": first["name"], "uri": first["uri"],
                "artist": _item_artist(first)}
     record["query"] = first["name"]
-    return _start_play(record, _cache_key(first["name"], "track"), matched, [t["uri"] for t in playable], player_id,
-                       early_ack, started, False)
+    return _start_play(record, None, matched, [t["uri"] for t in playable], player_id, early_ack, started, False)
 
 
 def music_any() -> dict[str, Any]:
@@ -573,7 +574,7 @@ def music_any() -> dict[str, Any]:
     session = _receiver_session()
     if (session and session["playing"]) or _ma_player_state(pid) == "playing":
         return {"ok": True, "action": "already"}
-    played = music_shuffle()
+    played = music_shuffle(pid)
     return {**played, "action": "play"} if played["ok"] else played
 
 

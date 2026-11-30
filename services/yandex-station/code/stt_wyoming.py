@@ -31,6 +31,7 @@ import speech_frontend
 import spotter_clips
 import stt_tuning
 import tone_guard
+import utterance_arbiter
 import voice_vocab
 import voiceclips
 import wake_window
@@ -68,6 +69,8 @@ WEAK_CONTRAST = 3.0
 # Distrusted transcripts of audio that WAS speech (a short «да» captioned «Спасибо.», a stuck loop): unlike a
 # hallucination on silence, the owner talked, so the empty end-of-stream final carries the reason (see finish()).
 UNCLEAR_SPEECH = ("weak_filler", "repetition", "too_many_words")
+# Final of a session whose utterance another speaker's session already answered (utterance_arbiter).
+HEARD_ELSEWHERE = "heard_elsewhere"
 # What the recognizer heard was only the activation word (wake_word.py): not a request. Mid-stream the gateway drops it and keeps
 # listening (the request follows in the same session); at the end of the stream it is the empty final of an unanswered window.
 WAKE_ONLY = "wake_word"
@@ -143,6 +146,15 @@ def station_of(request):
 
 
 _fold = hint_echo.fold   # one folding of transcripts for the gate's filters and the prompt-echo guard
+
+
+def _seconds(env, key, default):
+    """A positive number of seconds from `env`; the default when unset or garbage."""
+    try:
+        value = float(env.get(key, default))
+    except (TypeError, ValueError):
+        return default
+    return value if value > 0 else default
 
 
 def is_silence_hallucination(text):
@@ -582,6 +594,11 @@ class STTGateway:
         self.pruned_at = 0.0
         self.speaker_disabled_until = 0.0
         self.speaker_background = set()
+        # One utterance heard by several speakers is answered once (utterance_arbiter). Off unless AISIS_STT_DEDUP=1: it adds up to
+        # AISIS_STT_DEDUP_GRACE_S of latency whenever a second session is open, so the owner turns it on after the live check.
+        self.arbiter = utterance_arbiter.Arbiter(
+            window=_seconds(self.env, "AISIS_STT_DEDUP_WINDOW_S", utterance_arbiter.WINDOW_S),
+            grace=_seconds(self.env, "AISIS_STT_DEDUP_GRACE_S", utterance_arbiter.GRACE_S)) if self.env.get("AISIS_STT_DEDUP") == "1" else None
         # Recognition alternatives (second_opinion.py): off unless AISIS_HYP_ENABLED; `second_opinion` is injectable for tests.
         self.second = second_opinion if second_opinion is not None else SecondOpinion(self.env)
         self.adapter_url = self.env.get("AISIS_ADAPTER_URL", "http://127.0.0.1:31117").rstrip("/")
@@ -970,6 +987,25 @@ class STTGateway:
         out.publishable = out.rejected is None and bool(out.text) and not foreign_enforced(out.speaker)
         out.opinion, out.pending = await self.hypothesis_collect(out.opinion_task, out.primary, out.publishable)
 
+    async def arbitrate(self, me, out, utt, cuts_held):
+        """Let one session answer an utterance several speakers heard (utterance_arbiter). True: this session acts and must commit
+        (or release) the claim once its final is sent. A duplicate becomes the empty `heard_elsewhere` final. A transcript nobody can
+        act on (rejected, empty, a foreign voice) abstains, so a partner does not wait for it; with cuts still held another
+        recognition follows at once and the session stays pending."""
+        if me is None:
+            return False
+        if out.rejected is not None or not out.text.strip() or foreign_enforced(out.speaker):
+            if not cuts_held:
+                await self.arbiter.abstain(me)
+            return False
+        verdict = await self.arbiter.claim(me, out.text, utt.voiced_rms)
+        if self.arbiter.partners(me):
+            LOG.info("stt_arbitrate verdict=%s session=%d winner=%s level=%.1f text=%r", verdict, me.id, me.winner, utt.voiced_rms, out.text)
+        if verdict == utterance_arbiter.DUPLICATE:
+            out.rejected, out.text, out.speaker, out.publishable = HEARD_ELSEWHERE, "", None, False
+            return False
+        return True
+
     def archive_outcome(self, utt, trigger, out, request):
         """Keep the utterance with what became of it, and with the second opinion (now, or when it arrives)."""
         archive_job = self.archive(utt, archive_meta(utt, trigger, out))
@@ -1107,6 +1143,7 @@ class STTGateway:
         stats = {"bytes": 0, "bin": 0, "voiced": 0, "peak": 0, "squares": 0, "samples": 0}
         LOG.info("stt_session_open")
         self.tv_activation(station_of(request))
+        me = self.arbiter.open() if self.arbiter is not None else None
         gate = wake_window.Gate(16000, enabled=False)   # the real one is made when the sample rate arrives
         opened = self.clock()
         window_noted = False
@@ -1144,8 +1181,12 @@ class STTGateway:
         async def finish(utt, trigger, rejected):
             """One utterance -> one final. `rejected` is the gate's verdict (None = send it to the recognizer)."""
             nonlocal final_sent, recognition, unclear
+            acting = False   # this session holds the arbiter's go-ahead until its final has gone out
             try:
+                if me is not None and utt is not None and rejected is None:
+                    self.arbiter.listen(me)   # recognizing again after a dropped cut: partners wait for this transcript too
                 out = await self.recognize(utt, rejected, tuning)
+                acting = await self.arbitrate(me, out, utt, bool(held))
                 rejected, text, speaker, asr_ms = out.rejected, out.text, out.speaker, out.asr_ms
                 if rejected:
                     LOG.info("stt_rejected reason=%s trigger=%s heard=%r", rejected, trigger, out.heard)
@@ -1153,8 +1194,8 @@ class STTGateway:
                     LOG.info("stt_wake cut=%r heard=%r", out.wake_cut, out.heard)
                 if utt is not None:
                     self.archive_outcome(utt, trigger, out, request)
-                dropped = rejected and (trigger == "vad" or trigger == "idle" and rejected == WAKE_ONLY) and not eof
-                if (dropped or held and not text) and not ws.closed and not cancelled:
+                dropped = rejected and rejected != HEARD_ELSEWHERE and (trigger == "vad" or trigger == "idle" and rejected == WAKE_ONLY) and not eof
+                if (dropped or held and not text and rejected != HEARD_ELSEWHERE) and not ws.closed and not cancelled:
                     # Noise/caption/activation word mid-stream: the station may still be waiting for the real command. Drop it,
                     # keep listening, and take up what was cut meanwhile.
                     recognition = None
@@ -1170,6 +1211,8 @@ class STTGateway:
                     reply = final_reply(out, unclear)
                     await self.publish_before_final(out, request)
                     await ws.send_json(reply)
+                    if acting:
+                        await self.arbiter.commit(me)
                 if speaker:
                     self.speaker_record(utt.speaker_pcm, utt.rate, text, speaker)
             except asyncio.CancelledError:
@@ -1178,6 +1221,9 @@ class STTGateway:
                 LOG.warning("stt_failed class=%s", type(exc).__name__)
                 if not ws.closed:
                     await ws.close(code=1011, message=b"recognizer unavailable")
+            finally:
+                if acting and not me.committed:
+                    await self.arbiter.release(me)   # the final never went out: a partner may still answer this utterance
 
         def finalize(utt, reason):
             nonlocal recognition, name_lead, unclear
@@ -1245,6 +1291,11 @@ class STTGateway:
                     config = json.loads(message.data)
                     if config.get("type") == "cancel":
                         cancelled = True
+                        if recognition is not None and not recognition.done():
+                            recognition.cancel()   # a cancelled session must not keep a claim on the answer while the socket closes
+                            await asyncio.gather(recognition, return_exceptions=True)
+                        if me is not None:
+                            await self.arbiter.close(me)
                         await ws.close(code=1000, message=b"audio cancelled")
                         break
                     if config.get("type") == "finish":
@@ -1293,6 +1344,8 @@ class STTGateway:
             if recognition is not None and not recognition.done():
                 recognition.cancel()
                 await asyncio.gather(recognition, return_exceptions=True)
+            if me is not None:
+                await self.arbiter.close(me)
 
         return ws
 

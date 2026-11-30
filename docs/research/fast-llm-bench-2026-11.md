@@ -32,7 +32,7 @@ Prices (USD per 1M tokens, in/out): Qwen 0.99/1.49 and gpt-oss 0.35/0.75 from th
 
 ### 2.2 Data
 
-- [fast-llm-eval.jsonl](fast-llm-eval.jsonl): **149** labelled utterances in total (the 10 deterministic ones are part of the 149, not extra): fast 38, reprompt 30, escalate 71 (32 facts, 30 complex, 8 traps, 1 follow-up), deterministic 10.
+- [fast-llm-eval.jsonl](fast-llm-eval.jsonl): **149** labelled utterances in total (the 10 deterministic ones are part of the 149, not extra): fast 38, reprompt 30, escalate 71 (32 facts, 30 complex, 8 traps, 1 follow-up), deterministic 10. These are the labels the runs below were scored on; E18, E19 and E29 were relabelled `deterministic` afterwards (aisis#114: escalate 68 with 29 facts, deterministic 13), so every `/71`, `/32` and `10` in this report refers to the earlier labelling and the file now counts 68, 29 and 13.
 - Task types (the unit of the routing table), assigned from the corpus `tag`: `canned_smalltalk` (greeting, farewell, thanks, praise, ack: 23), `banter` (persona, joke, mood: 15), `reprompt` (noise, incomplete, wake word: 30), `deterministic_skill` (conversion, weather, time: 10), `open_fact` (32), `complex` (30), `mixed_or_followup` (trap + follow-up: 9). Route = fast for the first two, reprompt, deterministic, escalate for the rest.
 - [fast-llm-bench-data/](fast-llm-bench-data/): `slots.jsonl` (47 phrases with gold city/day/room/device/value), `smalltalk.jsonl` (20 small-talk prompts), `paraphrase.jsonl` (12 tool results), `knowledge.jsonl` (12 static facts, 8 small reasoning tasks), all written for this benchmark.
 

@@ -1,7 +1,8 @@
 # Isolated corpus evidence
 
 The full intent corpus and dialog suites run through the native `runpod-run`
-wrapper. Deployment verifies their evidence and the current candidate at each
+wrapper, or, when RunPod is unavailable (empty balance, HTTP 402), in a GitHub Actions job
+([below](#execute-in-github-actions)). Deployment verifies their evidence and the current candidate at each
 stage/prod color. It never executes those suites on the workstation or a running
 home-service container, and missing evidence has no local fallback.
 
@@ -9,7 +10,7 @@ This v1 protocol is deliberately tied to the reviewed source-equivalent export:
 25 source/config files, 11 installed package trees and their 13 literal links,
 the unchanged 469-row private corpus and dialog fixture, the maintained runners,
 and the hash-pinned Node 25.9.0 runtime. A separate eight-file maintained adapter
-grammar closure checks the three explicitly identified reminder contracts.
+grammar closure checks the three explicitly identified reminder contracts and the 11 AC contracts.
 The source closure includes `src/backend/negation.ts`, the module the fast-intent
 layer imports to refuse negated phrases (overlay `ha-intents-safety`). It was
 added to the closure rather than folded into `end-dialog.ts`, so the fork keeps one
@@ -30,7 +31,9 @@ Use an owned input directory within an isolated Git worktree. It contains only
 `offloaded_corpus.py`, `manifest.json` and `payload.tar.gz`. Keep that directory
 0700 and the JSON/archive/logs 0600. The helper must be copied from the reviewed
 maintained revision, and its hash must match the manifest. Do not add the private
-bundle or fixtures to Git, public CI artifacts or a public container registry.
+bundle or fixtures to this repository, public CI artifacts or a public container registry. The one
+exception is the dedicated **private** repository of [Execute in GitHub Actions](#execute-in-github-actions),
+which exists only to hold them (the run and its log, which may name fixture rows, must stay while the receipt is verified; delete both afterwards).
 
 The tar archive has no wrapper directory. Each declared inventory path has its
 leading slash removed. The five fixture/runner files are under `src/backend/corpus/`:
@@ -62,8 +65,8 @@ comes from the enclosing 0700 directory, not from changing hash-relevant modes.
   "adapter_layer": {
     "schema": "aisis-adapter-layer-source/v1",
     "source_repo": "https://github.com/alex-mextner/aisis",
-    "source_commit": "a48df5f531e8e1661945e3902ff7bd6e39bc347e",
-    "source_tree": "5b8b1e35b7ce44b7905eebba5de224ea0210f28a",
+    "source_commit": "<ADAPTER_REVISION[source_commit] in offloaded_corpus.py>",
+    "source_tree": "<ADAPTER_REVISION[source_tree] in offloaded_corpus.py>",
     "files": [{"repo_path": "services/yandex-station/code/intent_grammar/__init__.py", "archive_path": "verification/adapter/intent_grammar/__init__.py", "sha256": "<64 hex>", "bytes": 322, "mode": 420, "git_blob": "<40 hex>"}]
   }
 }
@@ -110,8 +113,8 @@ python3 offloaded_corpus.py run --manifest manifest.json --bundle payload.tar.gz
   --runner-sha256 RUNNER_SHA256
 ```
 
-The helper has an inactive default and refuses `run` without the native
-unprivileged RunPod context. It verifies the archive, source/dependency closure,
+The helper has an inactive default and refuses `run` outside its manifest's isolated
+context (the native unprivileged RunPod context, or the GitHub Actions job described [below](#execute-in-github-actions)). It verifies the archive, source/dependency closure,
 fixture and runner hashes, downloads the fixed official Node archive and checks
 both archive and binary hashes. It runs all original corpus and dialog cases
 in two clean environments: stage with `GRAMMAR_HOOK=off`, then the freshly observed
@@ -140,21 +143,32 @@ shadows and extra non-root source `package.json` or `tsconfig.json` files. This 
 evidence for the declared tested closure, not execution of every module in the
 production image or a claim that the image has no other packages.
 
-### Reminder layer contract
+### Reminder and AC layer contract
 
 The original corpus remains byte-identical at 469 rows, including the three
-reminder `cmd/execute` expectations. The previous direct fast-layer-only runner
-reported 466/469 because that layer deliberately returns `llm/llm` for reminders.
+reminder `cmd/execute` expectations and 11 AC `cmd` expectations (turn-on `climate`,
+setpoint `setpoint:N`). The previous direct fast-layer-only runner reported 466/469
+because that layer deliberately returns `llm/llm` for reminders, and the reminder-bridge
+runner 458/469 once the quasar image carries the `ac-defer-to-adapter` overlay, which hands
+AC turn-on/set phrases to the adapter. The contract is therefore coupled to that overlay: an
+image without it answers those 11 rows `cmd/execute` and fails the gate, so only an image
+built with `ac-defer-to-adapter` gets a receipt now (deploy it after the adapter prerequisites
+named in the overlay README are live).
 The maintained runner now invokes its adjacent checker synchronously, with no
 shell, using the actual absolute `sys.executable` supplied as
 `AISIS_CORPUS_PYTHON` and the fixed `AISIS_CORPUS_ADAPTER_DIR` payload path.
 The isolated stdlib-only child loads the eight hash-bound maintained grammar
 files. It must actually prove `reminder.in`, the original 600/600/7200-second
 slots and note digests, and exactly the `timer.start` action for those three
-exact row hashes. It executes no action. Only after that real proof does the
-Node runner require strict `llm/llm` from the pure fast layer for each of them;
-the remaining 466 rows retain their original fast-layer checks. Missing, changed,
-duplicate or failed checker evidence cannot count as a passing corpus case.
+exact row hashes (schema `aisis-layer-contract/v2`, `cases`). For the 11 AC rows
+(rows 3, 20, 98, 117, 166, 168, 293, 341, 422, 427, 459, each pinned by row and phrase
+sha256 with the original expectation required) the default-phase
+`grammar.decide(text)` (the pre phase abstains, the adapter owns them after the container's own handlers) must return `climate.set`,
+tier `execute`, not fuzzy, confidence 1.0, no parts, with the room slug and setpoint temperature of the pinned
+contract and exactly the `ha.climate` action (`mode` none; `temperature` none for turn-on) (`ac_cases`). It executes no action. Only after
+that real proof does the Node runner require strict `llm/llm` from the pure fast layer for each of those 14 rows
+(and no resolved action; for them the row's own `action` is not compared); the remaining 455 rows retain their original
+fast-layer checks. Missing, changed, duplicate or failed checker evidence cannot count as a passing corpus case.
 
 No precomputed pass sidecar is accepted. The native result records the actual
 CPython implementation, version, absolute executable and binary SHA256 used for
@@ -221,3 +235,50 @@ the fixed export; other mounts overlapping source/dependency/config paths fail.
 This metadata-only inspection performs
 no corpus, API or device request. The individual existing smoke/handshake/rollback
 gates then run normally.
+
+## Execute in GitHub Actions
+
+Same suites, same fixed totals, same receipt consumer; only the execution record differs. Use it when RunPod cannot
+rent a pod. The manifest declares it: `"execution_kind": "actions-source"` and
+`"actions": {"repository": "OWNER/PRIVATE_REPO", "workflow": ".github/workflows/corpus.yml", "ref": "refs/heads/main"}`
+(everything else is prepared as above). The job runs in a **private** repository that holds only
+`inputs/manifest.json` and `inputs/payload.tar.gz` (the bundle is far over the 48 KB secret limit and the job log names
+fixture rows when a case fails, so a public repository or an Actions secret does not fit) plus
+[`ci/corpus.yml`](ci/corpus.yml) as its `.github/workflows/corpus.yml`. The job uses no secret: its own token reads its repository,
+the public aisis checkout needs none, no RunPod key is involved.
+
+```sh
+gh workflow run corpus.yml -R OWNER/PRIVATE_REPO -f aisis_commit=RUNNER_COMMIT \
+  -f manifest_sha256=... -f bundle_sha256=... -f runner_sha256=...
+gh run list -R OWNER/PRIVATE_REPO --workflow corpus.yml     # wait for success, note the run id
+python3 services/yandex-station/corpus-runner/offloaded_corpus.py collect-actions \
+  --manifest /private/input/manifest.json --bundle /private/input/payload.tar.gz \
+  --run-id RUN_ID --output /private/input/corpus-receipt.json
+```
+
+`run` refuses to start outside an unprivileged GitHub-hosted job of exactly that repository, workflow and ref dispatched by
+`workflow_dispatch`, and unless the aisis checkout is clean at `runner_revision.commit` with the same tree. Its result line
+adds the run identity (`repository`, `run_id`, `run_attempt`, `workflow_ref`, `ref`, the private commit `sha`, the runner commit
+and tree). The workflow's `run-name` repeats the dispatch inputs, so GitHub reports the run's `display_title` as
+`corpus <aisis_commit> <manifest_sha256> <bundle_sha256> <runner_sha256>`.
+
+A receipt is never trusted for what it says about itself. `collect-actions` **and every `verify`** ask GitHub (via
+`gh api --hostname github.com`, with `GH_HOST`, enterprise tokens, proxy and CA variables removed from its environment; `gh`
+must be logged in with read access to the private repository) for the run, its single job `corpus`, the job log, the workflow
+file at the run's commit and the tree of the manifest's `runner_revision.commit` in the aisis repository, and require that
+they still equal the recorded `actions-evidence.json` (0600, beside the manifest). The receipt (`"actions"` instead of
+`"native"`) binds that file's hash, the run and job ids, the run's commit `head_sha`, the workflow file hash, the job-log hash
+and the manifest's `aisis_commit`/`aisis_tree`. The checks: the run belongs to the declared **private** repository, workflow
+path and branch, was started by `workflow_dispatch`, completed with conclusion `success` with one job whose steps all
+succeeded; the workflow file is byte-for-byte [`ci/corpus.yml`](ci/corpus.yml) (its hash is pinned as `WORKFLOW_SHA256`
+inside the helper, so the manifest cannot choose another workflow, and a test keeps the pin equal to the file); the runner
+commit has exactly `runner_revision.tree` on GitHub; `display_title` equals the title above for exactly this manifest,
+bundle and runner revision; one result marker in the log whose manifest/bundle/runner/Node identities, 469/469 and 195/195 in
+both modes, run identity, runner commit and tree all match. A receipt for another image/tree/bundle, a forged or edited
+evidence file or log, a log GitHub no longer serves (Actions logs expire after the repository's retention period, 90 days by
+default) or an unreachable API is refused; there is no offline fallback. Changing `ci/corpus.yml` means changing the pin and
+therefore the runner revision.
+
+The collector writes in this order: evidence file (atomically, never over an existing file), then the receipt, staged
+under a temporary name, accepted by the same verifier and only then linked into place without replacing anything. Any
+failure removes the evidence file it created and leaves no receipt.

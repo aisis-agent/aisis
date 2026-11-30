@@ -3,6 +3,7 @@ import unittest
 from collections import Counter
 from pathlib import Path
 from unittest import mock
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from asr_eval import tier_b  # noqa: E402
@@ -200,6 +201,101 @@ class FixtureChecks(unittest.TestCase):
         self.assertNotIn("clean_not_worse_than_old", verdicts["new"])
         self.assertFalse(verdicts["new"]["clean_ge_95"])
 
+
+class HardeningTests(unittest.TestCase):
+    """Issue #217: bars from stale, partial or mis-scored input."""
+
+    def test_a_full_plan_has_no_gap_and_a_smoke_build_or_an_appended_row_has(self):
+        full = corpus(8)
+        manifest = tier_b.manifest_rows(full)
+        self.assertIsNone(tier_b.coverage_gap(manifest, full))
+        self.assertIsNotNone(tier_b.coverage_gap(tier_b.manifest_rows(full[:3]), full))                  # build --limit 3
+        self.assertIsNotNone(tier_b.coverage_gap(manifest, full + corpus(9)[8:]))                       # a row appended after the build
+        self.assertIsNotNone(tier_b.coverage_gap(manifest[1:], full))                                    # one clip dropped
+        self.assertIsNotNone(tier_b.coverage_gap(tier_b.manifest_rows(full, ["clean"]), full))           # no snr5 clips
+
+    def test_a_plan_gap_withholds_every_bar_even_with_complete_results(self):
+        bars = {"old": {"relative_bar": True}, "new": {"relative_bar": True}}
+        held = tier_b.withhold_incomplete(bars, {"old": 0, "new": 0}, "old", "the manifest holds 3 of 8")
+        self.assertEqual(held, {name: {"relative_bar": False, "incomplete": True} for name in bars})
+        self.assertEqual(tier_b.withhold_incomplete(bars, {"old": 0, "new": 0}, "old", None), bars)
+
+    def test_results_of_other_audio_count_as_missing(self):
+        results = {"a": {"sha": "old", "text": "x"}, "b": {"sha": "now", "text": "y"}, "c": {"text": "z"}, "d": {"sha": "now", "text": "w"}}
+        shas = {"a": "now", "b": "now", "c": "now", "d": None}
+        self.assertEqual(set(tier_b.fresh_results(results, shas)), {"b"})   # a: rebuilt audio, c: no fingerprint, d: clip unreadable
+
+    def test_the_current_fingerprint_is_the_one_the_run_stamps(self):
+        import tempfile
+        import wave
+        from asr_eval import wyoming_batch
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "c.wav"
+            with wave.open(str(path), "wb") as out:
+                out.setnchannels(1)
+                out.setsampwidth(2)
+                out.setframerate(16000)
+                out.writeframes(b"\x01\x00" * 160)
+            self.assertEqual(tier_b.current_sha(path), wyoming_batch.audio_sha(wyoming_batch.read_wav(path)))
+            self.assertIsNone(tier_b.current_sha(Path(tmp) / "absent.wav"))
+
+    @staticmethod
+    def judge(expect, text):
+        grammar = SimpleNamespace(backtest={"unaddressed": {"noise": "no_action"}, "brain_labels": ["question"]})
+        return tier_b.judge(grammar, lambda row: None, {"text": "расскажи про кошек", "expect": expect}, 0, "t", text, {})
+
+    def test_an_empty_transcript_of_an_addressed_phrase_is_a_miss(self):
+        self.assertEqual(self.judge({"kind": "question"}, "расскажи про кошек"), "brain_ok")
+        for expect in ({"kind": "question"}, {"kind": "knowledge"}, {"kind": "command", "domain": "light"}):
+            for empty in ("", "  ", "."):
+                self.assertEqual(self.judge(expect, empty), "missed", (expect, empty))
+        self.assertEqual(self.judge({"kind": "noise"}, ""), "no_action")     # nothing to say is right for an unaddressed row
+
+    def test_a_row_without_a_domain_does_not_abort_the_weakest_domains(self):
+        rows = [{"engine": "e", "condition": "clean", "domain": domain, "outcome": "correct"} for domain in (None, "light")]
+        ranked = tier_b.weakest_domains(rows, "e", "clean")
+        self.assertEqual({name for name, _, _ in ranked}, {"(none)", "light"})
+
+    def test_concurrent_regeneration_of_the_replay_cache_is_serialised(self):
+        """Two score runs on one directory, each with a phrase the cache lacks: a stand-in container records start and end."""
+        import json
+        import tempfile
+        import threading
+        import time
+        events, answers = [], {}
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+
+            def container(_command, stdout, **_kwargs):
+                events.append("start")
+                time.sleep(0.2)
+                for line in (directory / "transcripts.jsonl").read_text(encoding="utf-8").splitlines():
+                    stdout.write(json.dumps({"text": json.loads(line)["text"], "handled": True, "via": "fast-execute", "action": None}) + "\n")
+                events.append("end")
+
+            workers = [threading.Thread(target=lambda name=name: answers.update({name: tier_b.replay_texts(directory, {name}, "img")})) for name in ("a", "b")]
+            with mock.patch.object(tier_b.subprocess, "run", side_effect=container), mock.patch.object(tier_b, "image_identity", return_value="id"):
+                for worker in workers:
+                    worker.start()
+                for worker in workers:
+                    worker.join()
+        self.assertEqual(events, ["start", "end", "start", "end"])   # the second container began after the first ended
+        self.assertEqual(max(map(len, answers.values())), 2)         # the later run replayed the earlier one's phrase too, from an intact cache
+
+    def test_the_action_compares_the_semantic_fields_only(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / "quasar-replay.identity").write_text("id\n", encoding="utf-8")
+            lines = [{"text": text, "handled": True, "via": "fast-execute",
+                      "action": {"tier": "execute", "resolved": {"device": {"kind": "on"}}, "via": via, "trace": trace}}
+                     for text, via, trace in (("включи свет", "exact", "layer 1"), ("зажги свет", "catalog", "fuzzy 0.9 -> light"))]
+            (directory / "quasar-replay.jsonl").write_text("".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines), encoding="utf-8")
+            with mock.patch.object(tier_b, "image_identity", return_value="id"):
+                known = tier_b.replay_texts(directory, {"включи свет", "зажги свет"}, "img")
+        self.assertEqual(known["включи свет"].action, known["зажги свет"].action)
+        self.assertNotIn("trace", known["включи свет"].action)
 
 
 if __name__ == "__main__":

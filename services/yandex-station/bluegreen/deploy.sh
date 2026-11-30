@@ -95,8 +95,8 @@ ensure_state() {
   bg init "$img"
 }
 
-# Corpus execution is isolated in native RunPod. Deployment consumes the actual
-# native record and checks the current immutable image/source/mode at each color.
+# Corpus execution is isolated: native RunPod or a GitHub Actions job of the private corpus repository. Deployment
+# consumes the actual execution record (the native ledger, or GitHub's own run re-fetched by the verifier) and checks the current immutable image/source/mode at each color.
 # No missing-evidence or service-failure path falls back to workstation tests.
 corpus_preflight() {
   [[ -n $corpus_receipt ]] || die "give --corpus-receipt FILE or AISIS_CORPUS_RECEIPT"
@@ -303,7 +303,7 @@ cmd_adopt() {
 unit_companion_candidates() {
   case $1 in
     adapter) echo "announcement_cache.py hypothesis_store.py laya_route.py laya_quality.py classifier_journal.py asr_correct.py ha_client.py ha_call.py ha_ws.py ha_verify.py" ;;
-    stt) echo "second_opinion.py spotter_clips.py voiceclips.py dsp_settings.py extra_dict.py hint_echo.py speech_frontend.py stt_tuning.py tone_guard.py voice_vocab.py wake_window.py wake_word.py" ;;
+    stt) echo "second_opinion.py spotter_clips.py voiceclips.py dsp_settings.py extra_dict.py hint_echo.py speech_frontend.py stt_tuning.py tone_guard.py utterance_arbiter.py voice_vocab.py wake_window.py wake_word.py" ;;
   esac
 }
 

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Generates voice-stack-layers.svg: layered map of the speaker voice stack. Hand layout; the Mermaid twin is voice-stack-layers.mmd."""
+"""Generates voice-stack-layers.svg: layered map of the speaker voice stack. Hand layout; the Mermaid twin is voice-stack-layers.mmd.
+
+The .mmd files are the sources of the Mermaid diagrams: scripts/sync_architecture_diagrams.py copies them into voice-stack-layers.md."""
 import html
 
 W = 2200
@@ -146,8 +148,8 @@ core = N("core", q_x + 18, TOP + 36, qn_w, "fork", "quasar-server core (TS)",
          ["@v3rt3p/quasar-server: uniproxy WS, API :31116, directives, STT / processor / TTS plug-in points. Blue :31215, green :31315"],
          "fork: upstream fefcd58, 12 files patched")
 fast = N("fast", core.r + 18, TOP + 36, qn_w, "own", "fast-intent layer (TS)",
-         ["ha-intents, entity-index, intent-catalog, music-intents: lights, climate, TV, volume, media keys, «play <artist>»; room of the speaker that heard"],
-         "own, NOT in git (ticket #108)")
+         ["ha-intents, entity-index, intent-catalog, music-intents: lights, climate, TV, volume, media keys, «play <artist>»; room of the speaker that heard; ASR repair (ASR_CORRECT, on by default): adapter /asr/correct before /processor"],
+         "own; history in the aisis-quasar fork (#108)")
 hook = N("hook", fast.r + 18, TOP + 36, qn_w, "own", "grammar hook + overlays",
          ["grammar-hook.ts asks the adapter first (250 ms, fails open); overlays speaker-room, weather-via-cli, volume-zero, hash-pinned patches"],
          "own: services/yandex-station/overlays")
@@ -265,7 +267,6 @@ LC = [nb + 24, nb + 56, nb + 88]
 edge([(wcli.cx + 90, wcli.y), (wcli.cx + 90, LC[2]), (ha.cx - 70, LC[2]), (ha.cx - 70, ha.y)], "weather-cli: REST :8123", None, at=(ma.cx, LC[2]))
 edge([(dash_.x, dash_.cy), (28, dash_.cy), (28, ha.cy), (ha.x, ha.cy)], "dashboard: REST + WS :8123", None, at=(150, dash_.cy - 8))
 edge([(sk.cx, sk.b), (sk.cx, nb + 0), (sk.cx, LC[0]), (ha.cx + 70, LC[0]), (ha.cx + 70, ha.y)], "lights, climate, timers: REST + WS :8123", None, at=(ha.cx + 70, (LC[0] + ha.y) / 2))
-edge([(sk.cx, LC[0]), (ma.cx, LC[0]), (ma.cx, ma.y)], "music :31117/music/play", None, at=(ma.cx + 70, LC[0] + 0)) if False else None
 edge([(sk.cx, LC[0]), (ma.cx, LC[0]), (ma.cx, ma.y)], "music", None, at=(ma.cx, (LC[0] + ma.y) / 2))
 edge([(sk.cx, LC[0]), (wcli.cx, LC[0]), (wcli.cx, wcli.y)], "weather", None, at=(wcli.cx, (LC[0] + wcli.y) / 2))
 edge([(jev.cx, jev.b), (jev.cx, LC[1]), (cp.cx, LC[1]), (cp.cx, cp.y)], "B: no skill answered, ask the brain", "B", at=(cp.cx - 330, LC[1]))

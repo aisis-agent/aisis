@@ -2302,6 +2302,160 @@
    {
     "action": {
      "args": {
+      "mode": "$mode",
+      "nth": "$nth",
+      "temperature": "$temp",
+      "unit": "$unit"
+     },
+     "executor": "ha.climate"
+    },
+    "examples": [
+     {
+      "say": "включи кондиционер два",
+      "slots": {
+       "unit": "2"
+      }
+     },
+     {
+      "say": "включи кондиционер 2",
+      "slots": {
+       "unit": "2"
+      }
+     },
+     {
+      "say": "включи второй кондиционер",
+      "slots": {
+       "nth": "2"
+      }
+     },
+     {
+      "say": "включи кондей один на обогрев",
+      "slots": {
+       "mode": "heat",
+       "unit": "1"
+      }
+     },
+     {
+      "say": "поставь кондиционер два на 24",
+      "slots": {
+       "temp": 24,
+       "unit": "2"
+      }
+     },
+     {
+      "say": "включи кондиционер три",
+      "slots": {
+       "unit": "3"
+      }
+     }
+    ],
+    "guards": [
+     "not_question"
+    ],
+    "id": "climate.unit",
+    "labels": [
+     "CLIMATE_CMD",
+     "climate"
+    ],
+    "negatives": [
+     "включи два кондиционера",
+     "кондиционер 2",
+     "Кондиционер 1 со 100",
+     "включи кондиционер два?",
+     "включи кондиционер двадцать два"
+    ],
+    "patterns": [
+     "{on_verb} {ac_words} номер? {unit} (на|в)? {mode}? ({temp} (градус*)?)?",
+     "{set_verb}? {ac_words} номер? {unit} (на|в)? {mode}? {temp} (градус*)?",
+     "{set_verb}? {ac_words} номер? {unit} (на|в)? {mode}",
+     "{on_verb} {nth} {ac_words} (на|в)? {mode}? ({temp} (градус*)?)?",
+     "{set_verb}? {nth} {ac_words} (на|в)? {mode}? {temp} (градус*)?",
+     "{set_verb}? {nth} {ac_words} (на|в)? {mode}"
+    ],
+    "reply": {
+     "kind": "earcon"
+    },
+    "slots": {
+     "mode": {
+      "type": "hvac_modes"
+     },
+     "nth": {
+      "type": "ac_nth"
+     },
+     "temp": {
+      "range": [
+       16,
+       30
+      ],
+      "type": "number"
+     },
+     "unit": {
+      "type": "ac_units"
+     }
+    },
+    "tier": "execute"
+   },
+   {
+    "action": {
+     "args": {
+      "nth": "$nth",
+      "unit": "$unit"
+     },
+     "executor": "ha.climate_off"
+    },
+    "examples": [
+     {
+      "say": "выключи кондиционер два",
+      "slots": {
+       "unit": "2"
+      }
+     },
+     {
+      "say": "выключи второй кондиционер",
+      "slots": {
+       "nth": "2"
+      }
+     },
+     {
+      "say": "отключи кондей 1",
+      "slots": {
+       "unit": "1"
+      }
+     }
+    ],
+    "guards": [
+     "not_question"
+    ],
+    "id": "climate.unit_off",
+    "labels": [
+     "CLIMATE_CMD",
+     "climate"
+    ],
+    "negatives": [
+     "выключи два кондиционера",
+     "Выключить кондиционер два?",
+     "не выключай кондиционер два"
+    ],
+    "patterns": [
+     "{off_verb} {ac_words} номер? {unit}",
+     "{off_verb} {nth} {ac_words}"
+    ],
+    "reply": {
+     "kind": "earcon"
+    },
+    "slots": {
+     "nth": {
+      "type": "ac_nth"
+     },
+     "unit": {
+      "type": "ac_units"
+     }
+    },
+    "tier": "execute"
+   },
+   {
+    "action": {
+     "args": {
       "delta": "$d",
       "direction": 1,
       "room": "$room"
@@ -2986,6 +3140,65 @@
     "кондее*",
     "кондер*"
    ],
+   "ac_nth": {
+    "1": [
+     "перв*"
+    ],
+    "2": [
+     "втор*"
+    ],
+    "3": [
+     "трет*"
+    ],
+    "4": [
+     "четверт*"
+    ]
+   },
+   "ac_units": {
+    "1": [
+     "=1",
+     "=один",
+     "=одна",
+     "=одну",
+     "перв*"
+    ],
+    "2": [
+     "=2",
+     "=два",
+     "=две",
+     "втор*"
+    ],
+    "3": [
+     "=3",
+     "=три",
+     "трет*"
+    ],
+    "4": [
+     "=4",
+     "=четыре",
+     "четверт*"
+    ],
+    "5": [
+     "=5",
+     "=пять"
+    ],
+    "6": [
+     "=6",
+     "=шесть"
+    ],
+    "7": [
+     "=7",
+     "=семь"
+    ],
+    "8": [
+     "=8",
+     "=восемь"
+    ],
+    "9": [
+     "=9",
+     "=девять"
+    ]
+   },
    "ac_words": [
     "кондиционер*",
     "кондей*",
@@ -3498,5 +3711,5 @@
   "locale": "ru",
   "version": 1
  },
- "source_sha256": "c13ae18cc385aaa0f5baf014e8a0e9fb43c4e11058ba608ec13a72fb49556454"
+ "source_sha256": "858e1e44d1ee70490f72ed54cfbb8f788555a7c446aad09c79bbb89ba8f76c6c"
 }

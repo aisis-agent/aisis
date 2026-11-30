@@ -102,6 +102,16 @@ aisis-quasar, tagged and pinned in `quasar-source.lock`;
 `overlays/speaker-room/run_tests.sh` runs `tests/*.mts` against the overlay applied to the baseline container's sources,
 in scratch containers with no network.
 
+**Which air conditioner, which mode.** A unit named by its number («включи кондиционер два», «включи второй кондиционер», «выключи кондей 1»)
+is that unit, whatever room the speaker stands in; the number is the one that ends the unit's name in Home Assistant («Кондей 2», else `_2` of
+the entity id). A number no unit carries is answered like the room question («Кондиционера с таким номером нет. Назови комнату или номер в
+команде.») and no call is made. The container ignores a number (it picks an AC by room words, else the first unit, and starts every turn-on in
+cool; clip `20261130T014003-4a5483`), so the `overlays/ac-defer-to-adapter` overlay hands every phrase that names a unit by its number to the
+adapter (`ha_actions.py`, `climate.unit`, `climate.unit_off`), also in a turn of several sentences. A unit that is switched on without a mode is
+not forced into cool: the mode of the phrase, for a setpoint heat or cool against the room temperature, the way a «теплее»/«холоднее»
+asks to go, heat at most 10 °C and cool at least 25 °C outdoors (the home's `weather.*` entity), the unit's `last_hvac_mode`, automatic
+(`ha_actions.py` docstring; `intent_grammar/README.md`).
+
 One-time setup on the host: `scripts/install-weather-cli.sh` (clones weather-cli to `~/xp/weather-cli`, links
 `~/.local/bin/weather`, writes `~/.config/weather-cli/config.json` from `WEATHER_LAT/LON/TZ` when given, otherwise
 weather-cli takes the Home Assistant home zone; idempotent, `--check` reports drift). The adapter finds the CLI
@@ -264,6 +274,10 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   Tier B's acceptance bar is relative (owner decision, ticket #59): over the clips production routes well from the exact text, a candidate
   must not be worse than the current recogniser and must be measurably better (more clips only it gets right, two-sided exact sign test
   p < 0.05, per condition: `relative_bar` in `summary.json`); the absolute 95 % / 85 % rates stay in the table as reported metrics.
+  The bar is issued only on complete, current evidence (#217): the manifest must be the whole corpus, voice and condition plan (a `build --limit`
+  smoke build or a corpus row appended after the build sets `plan_gap` and withholds every bar), and a result line counts only when its audio
+  fingerprint equals the current clip's (a fixture rebuilt under the same id is missing until `run` transcribes it again). An empty transcript of
+  an addressed phrase is a miss; the replay cache is regenerated under a file lock; the compared quasar action leaves out `trace` and `via`.
 - **State lives in**: `~/.local/share/aisis/` (venvs `venv/`, `embed-venv/`,
   `dsp-bench-venv/`, `bluegreen-state/`, `corpus/`, `models/`, `prompts/`,
   `releases/`, `voice-archive/`, `dashboard-ui/`, `pm-deps/`, `dialogs.sqlite3`,
@@ -272,7 +286,7 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   `~/.local/state/aisis/` (adapter/pm sqlite, quasar-prod container state).
   Secrets (fish.key, runtime.env, *.env with tokens, sqlite) are never committed.
 - **Blue/green deploys**: prebuild one immutable candidate, export its reviewed
-  source/dependency closure, execute all original cases with the maintained layer checks through native RunPod,
+  source/dependency closure, execute all original cases with the maintained layer checks through native RunPod (or, with no RunPod balance, a GitHub Actions job),
   and collect the real receipt as described in [the corpus protocol](corpus-runner/README.md).
   From its clean isolated release checkout, run
   `bluegreen/deploy.sh deploy --image "$VERIFIED_IMAGE_ID" --corpus-receipt "$CORPUS_RECEIPT"`.
@@ -491,6 +505,10 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   and «Громкость. Пауза. Дальше.» in the prompt came back as 15 of 59 utterances
   (2026-11-09..15). When HA is unreachable the previous prompt stays (exit 3 from
   `voice_vocab.py prompt`, refresh keeps the env file).
+- **Several speakers**: the STT gateway answers one utterance once when two speakers hear it
+  (`utterance_arbiter.py`, policy in docs/specs/140 «Several speakers in earshot»): loudest
+  session wins, the rest get `rejected: heard_elsewhere`; off by default, `AISIS_STT_DEDUP=1`
+  turns it on.
 - **Clip feed (recognition messages in Telegram)**: `aisis-clipfeed.service` posts
   every heard utterance through the `tg` CLI into the forum topic `tg_topic` of
   `~/.config/aisis/clip_feed.json` (a pin to a `tg_session` that has ended makes
@@ -635,7 +653,7 @@ services/yandex-station/bluegreen/deploy.sh unit adapter /path/to/reviewed/adapt
 ```
 
 The sibling modules the supplied file imports must be next to it: for the adapter `announcement_cache.py` and `hypothesis_store.py`,
-for `unit stt /path/to/reviewed/stt_wyoming.py` `second_opinion.py`, `spotter_clips.py` and `voiceclips.py`. The command checks
+for `unit stt /path/to/reviewed/stt_wyoming.py` `second_opinion.py`, `spotter_clips.py`, `utterance_arbiter.py` and `voiceclips.py`. The command checks
 the sources, backs up every installed file it replaces, installs the companions first, and restarts the unit. A failed health
 check restores the previous files (a module the previous version did not have is removed). Only the stale bytecode of the
 replaced files is invalidated; unrelated modules and files are left alone. A failed restore or restart identifies the retained
