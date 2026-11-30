@@ -79,6 +79,40 @@ class WakeWordSplitTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.split(text)[0], want)
 
+    def test_a_stop_request_right_behind_a_real_word_is_cut_without_a_comma(self):
+        """«Алисы стоп», «Лисы хватит», «Лисы отмена»: requests the grammar reads outside its verb lists (ticket #295)."""
+        for text, want, head in (("Алисы стоп", "Стоп", "Алисы"), ("Лисы хватит", "Хватит", "Лисы"), ("Лисы отмена", "Отмена", "Лисы"),
+                                 ("Алисы замолчи", "Замолчи", "Алисы"), ("Лисы отбой", "Отбой", "Лисы")):
+            with self.subTest(text=text):
+                self.assertEqual(self.split(text), (want, head, False))
+
+    def test_a_stop_word_inside_a_sentence_about_the_animal_keeps_its_first_word(self):
+        # a word that merely starts like a request stays a sentence about foxes
+        for text in ("Лисы стоповых не любят", "Лисы хватают кур"):
+            with self.subTest(text=text):
+                self.assertEqual(self.split(text), (text, "", False))
+
+    def test_an_unreadable_grammar_bundle_still_cuts_an_addressed_real_word_with_the_floor_verbs(self):
+        wake_word.command_verbs.cache_clear()
+        try:
+            with mock.patch.object(wake_word, "BUNDLE", "/nonexistent/ru.json"), \
+                    mock.patch.object(wake_word, "lexicon", return_value=frozenset(("алиса", "лисы", "алисы"))), \
+                    self.assertLogs("aisis.wake_word", level="WARNING"):
+                self.assertEqual(self.split("Лисы включи свет"), ("Включи свет", "Лисы", False))
+                self.assertEqual(self.split("Алисы стоп"), ("Стоп", "Алисы", False))
+                self.assertEqual(self.split("Алисы нет дома"), ("Алисы нет дома", "", False))
+        finally:
+            wake_word.command_verbs.cache_clear()
+
+    def test_one_address_helper_serves_the_gateway_and_the_dictionary(self):
+        """The dictionary's vocative set also holds the dash («Олеса — тише»); the gateway's does not («Лисы — хищные животные»)."""
+        import extra_dict
+        self.assertFalse(hasattr(extra_dict, "_addressed"))
+        self.assertTrue(wake_word.addressed(" — тише", vocative=extra_dict.VOCATIVE))
+        self.assertFalse(wake_word.addressed(" — хищные животные"))
+        self.assertTrue(wake_word.addressed(" стоп"))
+        self.assertTrue(wake_word.addressed(""))
+
     def test_the_verbs_come_from_the_grammar_and_a_floor_when_it_cannot_be_read(self):
         verbs = wake_word.command_verbs()
         self.assertTrue({"включи", "запусти", "громче"} <= verbs)

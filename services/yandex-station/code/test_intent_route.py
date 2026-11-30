@@ -16,6 +16,9 @@ import timers as timers_module
 from adapter import ERROR_REPLY, Adapter
 from intent_grammar import backtest
 from intent_grammar.backtest import Row
+from ha_actions import HaActions
+import test_ha_actions as ha_fixtures
+from test_correction import Clock, FakeCore
 
 NOW = datetime(2026, 11, 16, 17, 5, tzinfo=timezone.utc)
 
@@ -111,6 +114,16 @@ class ClassifyTests(unittest.TestCase):
         self.assertIsNone(self.intent("расскажи шутку"))                              # a request for the brain
         self.assertEqual(self.intent("закрой шторы"), "refuse.unknown_device")
 
+    def test_the_reprompt_catch_all_leaves_talk_that_is_speech_to_the_brain_or_to_nobody(self):
+        """Short real speech is no recognition failure (ticket #130): talk to a pet, a topic request, a spoken reaction to the last answer."""
+        for text in ("Так, успокойся, ты царапаешься.", "Продолжай про фотосессию.", "нет не то", "а попроще", "ну не знаю", "подожди подожди",
+                     "другой вариант", "хм ладно"):
+            with self.subTest(text=text):
+                self.assertIsNone(self.intent(text))
+        for text in ("голи со спортом", "Я лисен.", "Алиса Танер из Танбекс."):   # words with no meaning still get the reprompt
+            with self.subTest(text=text):
+                self.assertEqual(self.intent(text), "asr.garbage_short")
+
     def test_pre_phase_keeps_to_what_may_answer_before_the_quasar_layer(self):
         self.assertEqual(self.intent("который час", "pre"), "time.now")
         self.assertEqual(self.intent("поставь таймер на пять минут", "pre"), "timer.set")
@@ -176,6 +189,42 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((wake.kind, wake.text, wake.listen, wake.source), ("reply", "Слушаю.", False, "grammar"))
         ask = await r.route("st", "Громкость.")
         self.assertEqual((ask.kind, ask.text, ask.listen), ("reply", "Какую громкость поставить?", True))
+
+    async def test_a_like_is_answered_before_the_quasar_layer_can_play_a_band_called_like(self):
+        """2026-11-23 11:36 «Поставь лайк.» started the artist «Лайк»: the quasar layer read «поставь <название>». The hook answers first."""
+        r = router()
+        for text in ("Поставь лайк.", "поставь дизлайк", "лайкни"):
+            with self.subTest(text=text):
+                hook = await r.route("quasar", text, phase="pre", via_quasar=True)
+                self.assertEqual((hook.kind, hook.text), ("reply", "Лайки я пока не умею."))
+        for text in ("включи группу Лайк", "не ставь лайк"):
+            with self.subTest(text=text):
+                self.assertNotEqual((await r.route("quasar", text, phase="pre", via_quasar=True)).text, "Лайки я пока не умею.")
+
+    async def test_a_caption_after_a_cut_off_verb_is_dropped_before_the_quasar_layer_can_play_it(self):
+        """2026-11-13 21:00: «Включи.  Редактор субтитров А.Семкин Корректор А.Егорова», the caption Whisper makes of noise after a verb it caught, was
+        played by the quasar music path as a track («Включаю Редактор субтитров, Елена Серова»). `unaddressed.caption` lets a phrase with a command
+        verb through on purpose («включи субтитры»); the caption words themselves are what drops it."""
+        r = router()
+        for text in ("Включи.  Редактор субтитров А.Семкин Корректор А.Егорова", "Поставь. Субтитры создавал DimaTorzok", "Включи. Продолжение следует...",
+                     "Включи. Спасибо за просмотр!", "Включи. Подписывайтесь на канал"):
+            with self.subTest(text=text):
+                hook = await r.route("quasar", text, phase="pre", via_quasar=True)
+                self.assertEqual(hook.kind, "silent")
+        for text in ("включи субтитры", "включи редактор", "выключи субтитры на телевизоре"):
+            with self.subTest(text=text):
+                self.assertNotEqual((await r.route("quasar", text, phase="pre", via_quasar=True)).intent, "unaddressed.caption_after_verb")
+
+    async def test_the_stop_word_is_the_media_stop_of_the_quasar_layer_and_the_noise_it_became_is_only_asked_about(self):
+        """The owner's «Хватит» (2026-11-28 20:13) was heard as «Пальцы.»; heard right it is the stop word: the grammar reads it as the media stop
+        (a key the quasar layer runs, no device action), while what it became is a catch-all question and never an action."""
+        r = router()
+        for text in ("Хватит.", "хватит", "Алиса, хватит", "Стоп.", "хватит музыку"):
+            with self.subTest(text=text):
+                decision = r.classify(text, fallback=False)
+                self.assertEqual((decision.intent, decision.tier, (decision.action or {}).get("args")), ("media.stop", "execute", {"key": "stop"}))
+        noise = r.classify("Пальцы.")
+        self.assertEqual((noise.intent, noise.tier), ("asr.garbage_short", "reprompt"))   # what the owner's «Хватит» became: asked about, never run
 
     async def test_reprompt_is_said_once_a_minute_per_station(self):
         clock = iter([100.0, 110.0, 170.0, 100.0])
@@ -503,6 +552,94 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await r.route("st", "повтори")).text, "Сейчас 17 часов 5 минут.")
         self.assertEqual((await r.route("other", "повтори")).kind, "none")
 
+    async def test_repeat_after_a_volume_change_never_says_an_older_reply(self):
+        """The overlay runs a relative volume change and says nothing through the adapter: «повтори» is not the line from before (ticket #134)."""
+        r = router()
+        r.note_reply("st", "Сейчас 17 часов 5 минут.")
+        change = await r.route("quasar", "убавь звук на два", phase="pre", via_quasar=True, device="st")
+        self.assertEqual(change.kind, "volume")
+        got = await r.route("st", "повтори")
+        self.assertEqual(got.kind, "reply")
+        self.assertIn("громкост", got.text)
+        self.assertNotIn("17 часов", got.text)
+        self.assertEqual((await r.route("other", "повтори")).kind, "none")           # another station never heard of it
+        r.note_reply("st", "Сейчас 17 часов 6 минут.")                                  # a later line is the one to repeat again
+        self.assertEqual((await r.route("st", "повтори")).text, "Сейчас 17 часов 6 минут.")
+
+    async def test_the_answer_to_what_joins_a_quasar_owned_intent_reaches_the_overlay_as_a_rerun(self):
+        """«включи» → «Что именно?» → «свет»: the joined phrase is the container's (light.on), so the hook hands it back to run (ticket #136)."""
+        r = router()
+        asked = await r.route("st", "включи")
+        self.assertEqual((asked.kind, asked.intent), ("reply", "asr.dangling_verb"))
+        got = await r.route("quasar", "свет", phase="pre", via_quasar=True, rerun=True, device="st")
+        self.assertEqual((got.kind, got.text), ("rerun", "включи свет"))
+        again = await r.route("quasar", "свет", phase="pre", via_quasar=True, rerun=True, device="st")
+        self.assertEqual(again.kind, "none")                      # the question was answered once
+
+    async def test_an_overlay_without_rerun_keeps_the_question_for_the_turn_which_names_the_phrase(self):
+        r = router()
+        await r.route("st", "включи")
+        self.assertEqual((await r.route("quasar", "свет", phase="pre", via_quasar=True, device="st")).kind, "none")
+        got = await r.route("st", "свет")
+        self.assertEqual((got.kind, got.listen), ("reply", True))
+        self.assertIn("включи свет", got.text.lower())
+
+    async def test_a_joined_risky_action_is_never_rerun_by_the_overlay(self):
+        r = router()
+        await r.route("st", "выключи")
+        got = await r.route("quasar", "чайник", phase="pre", via_quasar=True, rerun=True, device="st")
+        self.assertEqual(got.kind, "none")
+
+    async def test_a_media_key_the_quasar_layer_left_to_the_turn_says_nothing_plays(self):
+        """The quasar media handler answers «idle» and the turn used to end in the brain's «Повтори?» (ticket #300)."""
+        r = router()
+        for text in ("Предыдущий трек.", "дальше", "пауза", "продолжи"):
+            with self.subTest(text=text):
+                got = await r.route("st", text)
+                self.assertEqual((got.kind, got.text), ("reply", intent_route.NOTHING_PLAYING))
+        self.assertEqual((await r.route("st", "стоп")).kind, "none")                  # a stop keeps its old path
+        self.assertEqual((await r.route("quasar", "дальше", phase="pre", via_quasar=True)).kind, "none")   # the container tries first
+        r.note_reply("st", "Рассказать подробнее?", brain=True)
+        self.assertEqual((await r.route("st", "дальше")).kind, "none")                # «дальше» answers the brain's question: its story goes on
+
+    def studio_router(self, dimmable=False):
+        """The Studio speaker's home: its only light is a plug that switches on and off (the recorded 2026-11-28 case), optionally a dimmable lamp too."""
+        states = [dict(state) for state in ha_fixtures.STATES if state["entity_id"] != "light.studio_plug"]
+        states.append({"entity_id": "light.studio_plug", "state": "off",
+                       "attributes": {"supported_color_modes": ["onoff"], "friendly_name": "Ультра лампа"}})
+        if dimmable:
+            states.append({"entity_id": "light.studio_lamp", "state": "off", "attributes": {"supported_color_modes": ["brightness"]}})
+            ha_fixtures.AREA_ENTITIES["Студия"].append("light.studio_lamp")
+            self.addCleanup(ha_fixtures.AREA_ENTITIES["Студия"].remove, "light.studio_lamp")
+        self.fake_ha = ha_fixtures.FakeHa(states)
+        return router(ha=HaActions(self.fake_ha.get, self.fake_ha.post))
+
+    async def test_a_percent_for_a_light_that_only_switches_is_refused_by_name_and_runs_nothing(self):
+        """The owner said «Включи свет в туалете на 10%»; the room was lost, the Studio's plug was resolved and «Сделать яркость 10 процентов?» was asked."""
+        r = self.studio_router()
+        got = await r.route("quasar", "Включи свет на десять процентов.", phase="pre", via_quasar=True, device=ha_fixtures.STUDIO)
+        self.assertEqual(got.kind, "reply")
+        self.assertEqual(got.text, "В студии ультра лампу нельзя включить на 10 процентов, только на 100. Или ты имел в виду другой свет?")
+        self.assertFalse(got.listen)
+        self.assertEqual(self.fake_ha.services, [])                                  # nothing was switched
+        named = await r.route("quasar", "включи свет в студии на 10%", phase="pre", via_quasar=True, device=ha_fixtures.BEDROOM)
+        self.assertIn("ультра лампу", named.text)                                    # a room that was said wins over the speaker's own
+
+    async def test_a_percent_is_left_to_the_container_when_a_light_of_the_room_can_dim(self):
+        r = self.studio_router(dimmable=True)
+        got = await r.route("quasar", "Включи свет на десять процентов.", phase="pre", via_quasar=True, device=ha_fixtures.STUDIO)
+        self.assertEqual(got.kind, "none")
+        self.assertEqual(self.fake_ha.services, [])
+        other = await r.route("quasar", "включи свет на кухне на 30 процентов", phase="pre", via_quasar=True, device=ha_fixtures.STUDIO)
+        self.assertEqual(other.kind, "none")                                         # the kitchen lamp dims
+
+    async def test_the_percent_check_never_blocks_a_plain_light_command_or_an_unknown_room(self):
+        r = self.studio_router()
+        for text in ("включи свет", "включи свет на сто процентов"):
+            with self.subTest(text=text):
+                self.assertEqual((await r.route("quasar", text, phase="pre", via_quasar=True, device=ha_fixtures.STUDIO)).kind, "none")
+        self.assertEqual((await r.route("quasar", "включи свет на десять процентов", phase="pre", via_quasar=True)).kind, "none")   # no speaker: no room, no guess
+
     async def test_timers_alarms_and_the_off_state(self):
         timers = FakeTimers()
         r = router(timers=timers)
@@ -528,6 +665,31 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         asked = await r.route("st", "напомни купить хлеб")                  # no time said: asking when is still right
         self.assertEqual((asked.intent, asked.text), ("reminder.help", "Скажи, когда напомнить. Например: напомни через десять минут выключить плиту."))
 
+    async def test_an_infinitive_with_a_time_is_offered_as_a_reminder_and_set_only_after_a_yes(self):
+        """2026-11-28 15:19: «Полить цветы через пять минут.» (the lost «напомни мне» in front) got the plant's status line."""
+        timers = FakeTimers()
+        r = router(timers=timers, correction_core=FakeCore(), monotonic=Clock())
+        asked = await r.route("st", "Полить цветы через пять минут.", phase="pre", via_quasar=True, device="dev")
+        self.assertEqual((asked.kind, asked.text, asked.listen, asked.context), ("reply", "Напомнить полить цветы через 5 минут?", True, True))
+        self.assertEqual(timers.calls, [])                      # nothing is set from a hearing that may be doubtful
+        done = await r.route("st", "да", via_quasar=True, device="dev")
+        self.assertEqual(done.kind, "reply")
+        self.assertEqual(timers.calls, [("start", 300, "полить цветы")])
+        self.assertIn("Напомню через 5 минут", done.text)
+
+    async def test_a_no_to_the_reminder_offer_sets_nothing(self):
+        timers = FakeTimers()
+        r = router(timers=timers, correction_core=FakeCore(), monotonic=Clock())
+        await r.route("st", "через час выпить таблетку", phase="pre", via_quasar=True, device="dev")
+        said = await r.route("st", "нет", via_quasar=True, device="dev")
+        self.assertEqual(timers.calls, [])
+        self.assertNotIn("Напомню", said.text)
+
+    async def test_no_reminder_is_offered_where_there_are_no_timers(self):
+        r = router(correction_core=FakeCore(), monotonic=Clock())
+        route = await r.route("st", "Полить цветы через пять минут.", phase="pre", via_quasar=True, device="dev")
+        self.assertEqual(route.kind, "none")
+
     async def test_a_mishearing_of_the_name_alone_is_no_garbled_request(self):
         """tg#30176: «Малис.» was answered «Не расслышал. Повтори, пожалуйста.» and the speaker's real request was lost."""
         route = await router().route("st", "Малис.")
@@ -551,6 +713,18 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await r.route("st", "люстру белый цвет")).text, "Готово.")
         self.assertEqual(ha.calls[-1], ("ha.light_color", {"color": "white", "room": None}))
         self.assertEqual((await router().route("st", "кондиционер 23")).kind, "none")
+
+    async def test_a_numbered_air_conditioner_reaches_the_executor_with_its_number_from_the_turn_path_only(self):
+        """Clip 20261130T014003-4a5483: the container ran «Включи кондиционер два.» on unit 1; the turn path of the adapter names unit 2."""
+        ha = FakeHa()
+        r = router(ha=ha)
+        got = await r.route("M00ZRW3008RAJG", "Включи кондиционер два.")
+        self.assertEqual((got.kind, got.text), ("reply", "Готово."))
+        self.assertEqual(ha.calls, [("ha.climate", {"unit": "2", "nth": None, "mode": None, "temperature": None})])
+        await r.route("M00ZRW3008RAJG", "выключи второй кондиционер")
+        self.assertEqual(ha.calls[-1], ("ha.climate_off", {"unit": None, "nth": "2"}))
+        self.assertEqual((await r.route("quasar", "включи кондиционер два", phase="pre", via_quasar=True)).kind, "none")
+        self.assertEqual((await router().route("st", "включи кондиционер два")).kind, "none")
 
     async def test_a_home_assistant_command_carries_the_speaker_that_heard_it(self):
         ha = FakeHa()
@@ -753,7 +927,7 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.spoken(adapter, "да"), "про собак — да, расскажу")     # the brain, not «Не расслышал»
         self.assertEqual(adapter.turn.await_count, 2)
         self.assertEqual(await self.spoken(adapter, "Громкость."), "Какую громкость поставить?")   # the grammar's question
-        self.assertEqual(await self.spoken(adapter, "голи со спортом"), "Прозвучало «голи со спортом», но что сделать, не ясно: музыка?")
+        self.assertEqual(await self.spoken(adapter, "голи со спортом"), "Прозвучало «голи со спортом», но что сделать, не ясно.")
         self.assertEqual(adapter.turn.await_count, 2)
         self.assertEqual(adapter.intents.brain_asked, {})
 

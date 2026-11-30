@@ -375,12 +375,16 @@ console.log(JSON.stringify(out))
 LOGGER_STUB = "export const getLogger = () => ({ info () {}, warn () {} })\n"
 
 
-@unittest.skipUnless(shutil.which("bun"), "bun is needed to run the patched grammar-hook")
 class PatchedHookBehaviourTests(unittest.TestCase):
     """The patched grammar-hook of the intent-grammar overlay, run with a hand-driven fetch (stateful, out-of-order answers)."""
 
     @classmethod
     def setUpClass(cls):
+        if not shutil.which("bun"):
+            # The guard these tests prove must not merge green unproven: CI sets CI=true and installs bun.
+            if os.environ.get("CI"):
+                raise AssertionError("bun is required in CI to run the patched grammar-hook behaviour tests")
+            raise unittest.SkipTest("bun is needed to run the patched grammar-hook")
         baseline = Path(__file__).resolve().parent.parent / "intent-grammar" / "grammar-hook.ts"
         cls.tmp = tempfile.TemporaryDirectory()
         root = Path(cls.tmp.name)

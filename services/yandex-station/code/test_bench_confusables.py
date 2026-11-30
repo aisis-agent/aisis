@@ -279,6 +279,42 @@ class Worker(unittest.TestCase):
         self.assertEqual(done[0]["giga"]["text"], "выключи свет")
 
 
+    def test_resuming_after_the_dsp_settings_changed_is_refused_naming_the_setting(self):
+        """Ticket #214: the clips already done were lifted with the old settings; the rest would be lifted with the new ones."""
+        rows = [{"id": f"c{i}", "text": "включи свет", "pair_set": "light", "polarity": "a", "voice": "denis", "augmentation": "station", "path": f"clips/c{i}.wav"}
+                for i in range(3)]
+        (self.dir / "manifest.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+        async def whisper(uri, pcm, extras=None):
+            return {"text": "Включи свет.", "ms": 5}
+
+        with mock.patch.object(bench, "whisper_text", whisper), mock.patch.object(bench, "read_clip", lambda path: b"x"), \
+                mock.patch.object(bench, "recognizer_pcm", lambda wave, trailing_ms: b"\x00\x00" * 160), mock.patch("sys.stdout"):
+            with mock.patch.object(bench, "dsp_in_effect", return_value={"target_dbfs": -20.0}):
+                self.assertEqual(bench.run(self.dir, "tcp://fake:1", self.python, limit=1, pause=0), 0)
+            with mock.patch.object(bench, "dsp_in_effect", return_value={"target_dbfs": -26.0, "compressor": True}):
+                with self.assertRaises(SystemExit) as refused:
+                    bench.run(self.dir, "tcp://fake:1", self.python, limit=None, pause=0)
+            self.assertIn("target_dbfs: -20.0 -> -26.0", str(refused.exception))
+            self.assertIn("compressor: default -> True", str(refused.exception))
+            self.assertEqual([r["id"] for r in bench.read_jsonl(self.dir / "results.jsonl")], ["c0"])   # nothing more was recognised
+            with mock.patch.object(bench, "dsp_in_effect", return_value={"target_dbfs": -20.0}):
+                self.assertEqual(bench.run(self.dir, "tcp://fake:1", self.python, limit=None, pause=0), 0)   # the same settings resume
+        self.assertEqual(len(bench.read_jsonl(self.dir / "results.jsonl")), 3)
+
+
+class HostileTranscript(unittest.TestCase):
+    def test_control_characters_never_reach_the_printed_report(self):
+        """Ticket #214: a stored transcript with an escape sequence (the /spotter-clip header) is printed without its control characters."""
+        row = {"id": "c1", "trigger": "spotter", "transcript": "тише\x1b[2J\x1b]0;pwned\x07\x9b31m", "truth": None,
+               "whisper": {"text": "Громче\x1b[H.", "ms": 1}, "giga": {"text": "тише\x1b[31m", "ms": 1}}
+        report = bench.render_real([row])
+        self.assertFalse([char for char in report if ord(char) < 32 and char != "\n"], repr(report))
+        self.assertFalse(any(0x7f <= ord(char) <= 0x9f for char in report))
+        self.assertIn("тише", report)
+        self.assertIn("Громче", report)
+
+
 @unittest.skipIf(np is None and not os.environ.get("CI"), "numpy missing")
 class LiveInput(unittest.TestCase):
     def test_closing_silence_is_cut_to_the_gateways_tail_even_when_it_is_noisy(self):

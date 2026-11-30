@@ -31,11 +31,12 @@ import speech_frontend
 import spotter_clips
 import stt_tuning
 import tone_guard
+import utterance_arbiter
 import voice_vocab
 import voiceclips
 import wake_window
 import wake_word
-from second_opinion import Opinion, SecondOpinion
+from second_opinion import TASK_TTL_S, Opinion, SecondOpinion
 
 LOG = logging.getLogger("aisis.stt")
 FRAME_MS = 20
@@ -68,6 +69,8 @@ WEAK_CONTRAST = 3.0
 # Distrusted transcripts of audio that WAS speech (a short «да» captioned «Спасибо.», a stuck loop): unlike a
 # hallucination on silence, the owner talked, so the empty end-of-stream final carries the reason (see finish()).
 UNCLEAR_SPEECH = ("weak_filler", "repetition", "too_many_words")
+# Final of a session whose utterance another speaker's session already answered (utterance_arbiter).
+HEARD_ELSEWHERE = "heard_elsewhere"
 # What the recognizer heard was only the activation word (wake_word.py): not a request. Mid-stream the gateway drops it and keeps
 # listening (the request follows in the same session); at the end of the stream it is the empty final of an unanswered window.
 WAKE_ONLY = "wake_word"
@@ -130,7 +133,7 @@ async def whisper_ctl_status(env):
 
 
 HYP_PUBLISH_TIMEOUT_S = 0.15   # the loopback POST of the evidence to the adapter: total, connect to last byte; a final waits for it at most this long
-HYP_LATE_WAIT_MS = 5000        # how long an opinion that missed its final is still waited for (to record it); never delays anything
+HYP_LATE_WAIT_MS = int(TASK_TTL_S * 1000)   # how long an opinion that missed its final is still waited for (to record it): as long as the decode lives; never delays anything
 HYP_GUARD_S = 0.05             # a second opinion (or a POST) that ignores its own bound is cut this long after it
 
 
@@ -143,6 +146,15 @@ def station_of(request):
 
 
 _fold = hint_echo.fold   # one folding of transcripts for the gate's filters and the prompt-echo guard
+
+
+def _seconds(env, key, default):
+    """A positive number of seconds from `env`; the default when unset or garbage."""
+    try:
+        value = float(env.get(key, default))
+    except (TypeError, ValueError):
+        return default
+    return value if value > 0 else default
 
 
 def is_silence_hallucination(text):
@@ -538,7 +550,9 @@ def archive_meta(utt, trigger, out):
 def final_reply(out, unclear):
     """The final's JSON for an utterance. `unclear` is why an earlier cut was dropped (see finish())."""
     reply = {"text": out.text, "end_of_utt": True}
-    if out.rejected:
+    if out.rejected == hint_echo.REJECTED:
+        pass   # noise the recogniser filled with its own prompt: an empty final, never a reprompt (the owner said nothing)
+    elif out.rejected:
         reply["rejected"] = out.rejected
     elif not out.text and unclear:
         # The station's end-of-stream final of an utterance dropped earlier: the owner DID speak
@@ -548,6 +562,7 @@ def final_reply(out, unclear):
 
 
 class STTGateway:
+    IDLE_AUDIO_S = 40   # a stream that sends no audio for this long is closed, unless a recognition runs or waits
     SLOTS = 2   # recognitions in flight at once (live utterances; /healthz/asr runs only when none is)
     SPEAKER_RETRY_AFTER = 60.0
 
@@ -571,6 +586,11 @@ class STTGateway:
         self.pruned_at = 0.0
         self.speaker_disabled_until = 0.0
         self.speaker_background = set()
+        # One utterance heard by several speakers is answered once (utterance_arbiter). Off unless AISIS_STT_DEDUP=1: it adds up to
+        # AISIS_STT_DEDUP_GRACE_S of latency whenever a second session is open, so the owner turns it on after the live check.
+        self.arbiter = utterance_arbiter.Arbiter(
+            window=_seconds(self.env, "AISIS_STT_DEDUP_WINDOW_S", utterance_arbiter.WINDOW_S),
+            grace=_seconds(self.env, "AISIS_STT_DEDUP_GRACE_S", utterance_arbiter.GRACE_S)) if self.env.get("AISIS_STT_DEDUP") == "1" else None
         # Recognition alternatives (second_opinion.py): off unless AISIS_HYP_ENABLED; `second_opinion` is injectable for tests.
         self.second = second_opinion if second_opinion is not None else SecondOpinion(self.env)
         self.adapter_url = self.env.get("AISIS_ADAPTER_URL", "http://127.0.0.1:31117").rstrip("/")
@@ -622,9 +642,9 @@ class STTGateway:
             extras["context"] = voice_vocab.domain_context(self.domain_catalog.get(), with_hotwords=self.env.get("AISIS_STT_HOTWORDS") == "1")
         return extras
 
-    def prompt_hint(self):
-        """The list labels and items of every prompt the recognizer works with: its own started-with prompt and the `context` prompt sent with each request."""
-        context = self.recognizer_extras().get("context")
+    def prompt_hint(self, extras):
+        """The list labels and items of every prompt the recognizer works with: its own started-with prompt and the `context` prompt of the call `extras` belong to."""
+        context = extras.get("context")
         return hint_echo.Hint.of([self.prompt_file.read(), context["prompt"] if context else ""])
 
     def tv_activation(self, station=None):
@@ -917,7 +937,8 @@ class STTGateway:
         began = time.monotonic()
         out.opinion_task = self.hypothesis_begin(recognizer_pcm, rate)
         try:
-            out.heard = await self.recognize_audio(recognizer_pcm, rate)
+            extras = self.recognizer_extras()   # once: the hint below is the prompt this call sent, whatever a catalog refresh did meanwhile
+            out.heard = await self.recognize_audio(recognizer_pcm, rate, extras)
         except BaseException:
             speaker_task.cancel()
             raise
@@ -925,7 +946,7 @@ class STTGateway:
         if recognizer_pcm is not utt.speech_pcm and tuning.ab_percent > 0 and random.random() * 100 < tuning.ab_percent:
             self.ab_probe(utt.speech_pcm, rate, out.heard, info["gain_db"], utt.voiced_rms)
         out.rejected, named = judge_transcript(out.heard, utt, self.extra.get() if self.extra is not None else None, tuning.extra_dict)
-        if out.rejected is None and tuning.hint_echo != "off" and hint_echo.is_echo(named.clean, self.prompt_hint()):
+        if out.rejected is None and tuning.hint_echo != "off" and hint_echo.is_echo(named.clean, self.prompt_hint(extras)):
             if tuning.hint_echo == "enforce":
                 out.rejected, named = hint_echo.REJECTED, None
             else:
@@ -939,10 +960,10 @@ class STTGateway:
             await self.collect_opinion(out)
         return out
 
-    async def recognize_audio(self, pcm, rate):
+    async def recognize_audio(self, pcm, rate, extras):
         async with self.slots:
             return await asyncio.wait_for(self.recognizer(self.env["AISIS_WYOMING_URI"], pcm, rate,
-                self.env.get("AISIS_STT_LANGUAGE", "ru"), **self.recognizer_extras()), 35)
+                self.env.get("AISIS_STT_LANGUAGE", "ru"), **extras), 35)
 
     async def collect_opinion(self, out):
         # A name left in the text means the audio holds words the text lacks: the opinion would be about another text. A voice the speaker
@@ -950,6 +971,25 @@ class STTGateway:
         out.primary = out.heard if out.rejected else out.text
         out.publishable = out.rejected is None and bool(out.text)
         out.opinion, out.pending = await self.hypothesis_collect(out.opinion_task, out.primary, out.publishable)
+
+    async def arbitrate(self, me, out, utt, cuts_held):
+        """Let one session answer an utterance several speakers heard (utterance_arbiter). True: this session acts and must commit
+        (or release) the claim once its final is sent. A duplicate becomes the empty `heard_elsewhere` final. A transcript nobody can
+        act on (rejected, empty, a foreign voice) abstains, so a partner does not wait for it; with cuts still held another
+        recognition follows at once and the session stays pending."""
+        if me is None:
+            return False
+        if out.rejected is not None or not out.text.strip() or foreign_enforced(out.speaker):
+            if not cuts_held:
+                await self.arbiter.abstain(me)
+            return False
+        verdict = await self.arbiter.claim(me, out.text, utt.voiced_rms)
+        if self.arbiter.partners(me):
+            LOG.info("stt_arbitrate verdict=%s session=%d winner=%s level=%.1f text=%r", verdict, me.id, me.winner, utt.voiced_rms, out.text)
+        if verdict == utterance_arbiter.DUPLICATE:
+            out.rejected, out.text, out.speaker, out.publishable = HEARD_ELSEWHERE, "", None, False
+            return False
+        return True
 
     def archive_outcome(self, utt, trigger, out, request):
         """Keep the utterance with what became of it, and with the second opinion (now, or when it arrives)."""
@@ -1105,6 +1145,7 @@ class STTGateway:
         stats = {"bytes": 0, "bin": 0, "voiced": 0, "peak": 0, "squares": 0, "samples": 0}
         LOG.info("stt_session_open")
         self.tv_activation(station_of(request))
+        me = self.arbiter.open() if self.arbiter is not None else None
         gate = wake_window.Gate(16000, enabled=False)   # the real one is made when the sample rate arrives
         opened = self.clock()
         window_noted = False
@@ -1142,8 +1183,12 @@ class STTGateway:
         async def finish(utt, trigger, rejected):
             """One utterance -> one final. `rejected` is the gate's verdict (None = send it to the recognizer)."""
             nonlocal final_sent, recognition, unclear
+            acting = False   # this session holds the arbiter's go-ahead until its final has gone out
             try:
+                if me is not None and utt is not None and rejected is None:
+                    self.arbiter.listen(me)   # recognizing again after a dropped cut: partners wait for this transcript too
                 out = await self.recognize(utt, rejected, tuning)
+                acting = await self.arbitrate(me, out, utt, bool(held))
                 rejected, text, speaker, asr_ms = out.rejected, out.text, out.speaker, out.asr_ms
                 if rejected:
                     LOG.info("stt_rejected reason=%s trigger=%s heard=%r", rejected, trigger, out.heard)
@@ -1151,8 +1196,8 @@ class STTGateway:
                     LOG.info("stt_wake cut=%r heard=%r", out.wake_cut, out.heard)
                 if utt is not None:
                     self.archive_outcome(utt, trigger, out, request)
-                dropped = rejected and (trigger == "vad" or trigger == "idle" and rejected == WAKE_ONLY) and not eof
-                if (dropped or held and not text) and not ws.closed and not cancelled:
+                dropped = rejected and rejected != HEARD_ELSEWHERE and (trigger == "vad" or trigger == "idle" and rejected == WAKE_ONLY) and not eof
+                if (dropped or held and not text and rejected != HEARD_ELSEWHERE) and not ws.closed and not cancelled:
                     # Noise/caption/activation word mid-stream: the station may still be waiting for the real command. Drop it,
                     # keep listening, and take up what was cut meanwhile.
                     recognition = None
@@ -1168,6 +1213,8 @@ class STTGateway:
                     reply = final_reply(out, unclear)
                     await self.publish_before_final(out, request)
                     await ws.send_json(reply)
+                    if acting:
+                        await self.arbiter.commit(me)
                 if speaker:
                     self.speaker_record(utt.speaker_pcm, utt.rate, text, speaker)
             except asyncio.CancelledError:
@@ -1176,6 +1223,9 @@ class STTGateway:
                 LOG.warning("stt_failed class=%s", type(exc).__name__)
                 if not ws.closed:
                     await ws.close(code=1011, message=b"recognizer unavailable")
+            finally:
+                if acting and not me.committed:
+                    await self.arbiter.release(me)   # the final never went out: a partner may still answer this utterance
 
         def finalize(utt, reason):
             nonlocal recognition, name_lead, unclear
@@ -1236,13 +1286,18 @@ class STTGateway:
                         feed_gate(window_audio(gate.release(elapsed_ms())))
                     if endpoint.audio and recognition is None:
                         finalize(endpoint.flush(include_partial=True), "idle")
-                    if time.monotonic() - last_audio > 40:
+                    if time.monotonic() - last_audio > self.IDLE_AUDIO_S and (recognition is None or recognition.done()) and not held:   # queued recognitions are work, not silence
                         await ws.close(code=1000, message=b"idle audio stream")
                     continue
                 if message.type == WSMsgType.TEXT:
                     config = json.loads(message.data)
                     if config.get("type") == "cancel":
                         cancelled = True
+                        if recognition is not None and not recognition.done():
+                            recognition.cancel()   # a cancelled session must not keep a claim on the answer while the socket closes
+                            await asyncio.gather(recognition, return_exceptions=True)
+                        if me is not None:
+                            await self.arbiter.close(me)
                         await ws.close(code=1000, message=b"audio cancelled")
                         break
                     if config.get("type") == "finish":
@@ -1291,6 +1346,8 @@ class STTGateway:
             if recognition is not None and not recognition.done():
                 recognition.cancel()
                 await asyncio.gather(recognition, return_exceptions=True)
+            if me is not None:
+                await self.arbiter.close(me)
 
         return ws
 

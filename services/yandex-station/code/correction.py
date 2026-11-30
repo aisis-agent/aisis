@@ -20,7 +20,7 @@ the next utterance arrives. One retry (a repeat request, a question said again, 
 «Ладно, не буду.» and the context is closed.
 `ask` opens the same two states over the options of the clarifier (clarify.py, #307: a phrase nobody read, «Поставить телевизор на паузу?»); a
 reading may then carry one Home Assistant call (`Reading.call`) that the router makes instead of running its phrase. Every line of the engine that
-used to ask to repeat (a relisten, a «нет») is `describe(heard, denied)`: what was heard and which kinds of action exist, never a bare request.
+used to ask to repeat (a relisten, a «нет») is `describe(heard, denied)`: what was heard and the short question «что сделать?», never a bare request and never a list.
 
 Safety, in code and tests: nothing runs from a hypothesis without a spoken «да» (or the reading said back); the engine vetoes every
 utterance whose primary reading or any listed hypothesis or proposed alternative is an emergency phrase (grammar intent
@@ -65,7 +65,7 @@ Describe = Callable[[str, bool], str]   # (heard text, after a «нет») -> wh
 
 
 def plain_describe(heard: str, denied: bool) -> str:
-    """The line when nothing is left to propose and the router gave no catalog to name the kinds of action: what was heard, and the question."""
+    """The line when nothing is left to propose and the router gave a catalog: what was heard, and the short question."""
     if denied:
         return "Тогда что сделать?"
     spoken = heard.strip(_PUNCTUATION)[:60]

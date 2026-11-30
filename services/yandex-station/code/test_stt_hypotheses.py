@@ -170,9 +170,11 @@ class Stage(unittest.IsolatedAsyncioTestCase):
                 await self.settle(gateway)
         return out
 
-    async def settle(self, gateway, seconds=3.0):
+    settle_seconds = 3.0
+
+    async def settle(self, gateway, seconds=None):
         """Let the background work (late opinions, the loopback POSTs, the archive writes) finish."""
-        end = time.monotonic() + seconds
+        end = time.monotonic() + (self.settle_seconds if seconds is None else seconds)
         while time.monotonic() < end and (gateway.speaker_background or gateway.hypothesis_background):
             await asyncio.sleep(0.02)
 
@@ -271,6 +273,18 @@ class Waiting(Stage):
         self.assertEqual(out["events"], ["send", "publish"])           # the final did not wait for it
         self.assertEqual(len(self.posts), 1)                           # ...and the evidence still arrived, late
         self.assertGreater(self.posts[0]["at"], received)
+        ((clip_id, _, _),) = self.clip_rows()
+        self.assertIsNotNone(voiceclips.hypotheses_of(self.db, clip_id))
+
+    async def test_a_six_second_decode_is_still_published_and_archived_without_delaying_the_final(self):
+        """Ticket #231: the late collector used to give up after 5 s though a decode lives 20 s (second_opinion.TASK_TTL_S)."""
+        self.settle_seconds = 9.0
+        second = self.second(lambda worker: setattr(worker, "delay", 6.0), AISIS_HYP_WAIT_MS="200")
+        out = await self.play([CONFUSABLE], second=second)
+        (reply, received) = out["messages"][0]
+        self.assertEqual(reply, {"text": CONFUSABLE, "end_of_utt": True})
+        self.assertLess(received - out["whisper_at"], 0.2 + 0.5)
+        self.assertEqual(len(self.posts), 1)
         ((clip_id, _, _),) = self.clip_rows()
         self.assertIsNotNone(voiceclips.hypotheses_of(self.db, clip_id))
 

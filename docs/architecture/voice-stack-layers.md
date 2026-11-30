@@ -20,6 +20,7 @@ Vector original: [`voice-stack-layers.svg`](voice-stack-layers.svg), drawn by [`
 the Mermaid block below is a simplified text form of the same graph without positions, kept as the editable source of the
 node list). Regenerate: `python3 docs/architecture/voice-stack-layers.gen.py > docs/architecture/voice-stack-layers.svg`, rasterise with
 headless Chrome at the SVG's width and height; the decision graph: `mmdc -i voice-stack-decision.mmd -o voice-stack-decision.png -s 2`.
+The `.mmd` files are the sources of the Mermaid diagrams: after editing one run `python3 scripts/sync_architecture_diagrams.py` (CI checks the embedded copies).
 When a number in the text changes (patched files, intent counts), update the generator too.
 
 Numbered circles are the request path of one spoken command: **1** audio goes up to the server, **2** the active quasar
@@ -45,7 +46,7 @@ flowchart TB
   subgraph S_QUASAR["3 QUASAR server (TypeScript): API, uniproxy, fast intents"]
     direction LR
     QCORE[["<b>quasar-server core</b><br/>fork of v3rt3p/quasar-server<br/>fefcd58 + patched files"]]
-    QFAST["<b>fast-intent layer</b><br/>own, not in git (#108)"]
+    QFAST["<b>fast-intent layer</b><br/>ASR repair (ASR_CORRECT, on by default): /asr/correct before /processor<br/>own; history in the aisis-quasar fork (#108)"]
     QHOOK["<b>grammar hook + overlays</b><br/>speaker-room, weather-via-cli, volume-zero"]
     PG(["<b>postgres 17.6</b> :31119"])
   end
@@ -210,10 +211,11 @@ decided it). A device command such as a light switch ends with a short earcon an
 flowchart TD
   H["<b>Text of the request</b><br/>(the speaker's own recognition, or Whisper via the STT gateway)"]
   Q0{{"<b>1. Quasar pre-checks</b> (TypeScript, in the container)<br/>stop words («спасибо», «хватит», «пока»), «repeat», answer to a pending question, «and in the kitchen?»"}}
-  HK{{"<b>2. Grammar hook</b>: POST adapter /intent/decide<br/>pre-phase intents only, 250 ms, fails open"}}
+  HK{{"<b>2. Grammar hook</b>: POST adapter /intent/decide<br/>pre-phase intents only, 250 ms, fails open: a timeout, an error or a grammar bundle that did not load (route none) sends the phrase on to the quasar tiers"}}
   AG["<b>handled by the ADAPTER: hook answer</b> (pre-phase grammar)<br/>wake, greeting, emergency refusal, clock, date, timers, alarms,<br/>reminders; «louder on two»: decided here, executed by quasar"]
   QT{{"<b>3. Quasar fast-intent tiers</b><br/>arithmetic, TV app, media keys, Home Assistant catalog<br/>(execute, confirm, clarify, answer, query, reprompt), «play artist»"}}
   QA["<b>handled by QUASAR</b><br/>lights, climate, volume, media keys, TV,<br/>«play artist» (calls the adapter for the music search)"]
+  AC{{"<b>3b. ASR repair</b> (ASR_CORRECT is on by default; off disables it, shadow calls and logs only): POST adapter /asr/correct before /processor, 1.2 s budget<br/>a short phrase the tiers left undecided is repaired by a model; above 0.9 the repaired phrase runs as if said (a volume change included), 0.6 to 0.9 it is asked back"}}
   PR["<b>4. Adapter turn: WebSocket /processor</b><br/>the quasar layer returned nothing"]
   GR{{"<b>4a. Adapter route</b>: grammar (priority 0 and up: AC setpoint, light colour),<br/>then arithmetic, then weather (skill.weather via weather-cli)"}}
   SK{{"<b>4b. Catch-alls</b> (garbled-phrase reprompt), then skills.answer<br/>(«play music» without a name)"}}
@@ -228,7 +230,10 @@ flowchart TD
   HK -- "route reply / silent / volume / dialog_end" --> AG
   HK -- "route none, timeout or error" --> QT
   QT -- "answers" --> QA
-  QT -- "no match" --> PR
+  QT -- "no match, ASR_CORRECT off" --> PR
+  QT -- "gray zone or no match, ASR_CORRECT on (default)" --> AC
+  AC -- "repaired" --> QA
+  AC -- "unclear, ignored, timeout or error" --> PR
   PR --> GR
   GR -- "answers" --> AT
   GR -- "abstains" --> SK
@@ -244,7 +249,7 @@ flowchart TD
   classDef adapter fill:#c8e6c9,stroke:#2e7d32,color:#1b1b1b,stroke-width:2px
   classDef brain fill:#e1bee7,stroke:#6a1b9a,color:#1b1b1b,stroke-width:2px
   classDef neutral fill:#e0e0e0,stroke:#616161,color:#1b1b1b,stroke-width:2px
-  class Q0,QT,QA quasar
+  class Q0,QT,AC,QA quasar
   class HK,AG,AT,PR,GR,SK,JV adapter
   class BR brain
   class H,OUT neutral
@@ -267,6 +272,10 @@ The order is the code's, not a convention (`backend/ha-intents.ts` `matchFastInt
    catalog (exact match: execute; close match: «Ты про …?»; underspecified: ask a question; garbled: reprompt), then
    the music catalog (adapter `/music/play`, Music Assistant). The `weather-via-cli` overlay makes the entity lookup return
    "none" for the weather phrases in its table, so weather is not answered here.
+   **ASR repair** is a model-backed branch inside this step, on by default (`ASR_CORRECT=off` disables it; `shadow` makes the call and only logs): a short phrase the tiers left in the gray zone or
+   without a match is posted to the adapter's `/asr/correct` (a Haiku call, 1.2 s budget) before the turn goes to `/processor`. A phrase the grammar already reads is
+   not sent. Above the default act threshold (0.9) the repaired phrase runs as if the owner had said it, **a volume change included**; from 0.6 it is asked back
+   («…, верно?»); an unclear answer, a timeout or an error leaves the phrase as it was and it continues to step 4.
 4. **Adapter turn** (WebSocket `/processor`) only when quasar returned nothing. Order in `intent_route.py`: the grammar with all
    phases at priority 0 and up, then arithmetic, then weather (`skill.weather`), then the catch-alls (the garbled-phrase
    reprompt), then `skills.answer` («включи музыку»), then Jev (advice only), then the brain.
@@ -301,8 +310,10 @@ The adapter stores one record per call it was asked (`utterance_traces` in `dial
   above exist for.
 - **An emergency phrase («вызови скорую», «у нас пожар», «не могу дышать»).** The pre-phase grammar intent
   `refuse.emergency` (priority 1000, the highest) answers through the hook: the speaker says it cannot call anyone and to
-  dial 112 right now (plus the Serbian emergency numbers). It never goes to a model. A second, independent guard
-  (`jev.is_emergency`) stops these phrases reaching Jev. A must-pass safety set in the grammar's back-test pins the phrases;
+  dial 112 right now (plus the Serbian emergency numbers). It does not go to a model **while the grammar is loaded and the hook answers**: if the grammar
+  bundle fails to load the adapter has no router, `/intent/decide` returns `none`, and an emergency phrase falls through the quasar tiers to the brain, which has no emergency rule of its own.
+  A second, independent guard (`jev.is_emergency`) stops these phrases reaching Jev in `on` mode only; in `shadow` mode (and so with `AISIS_INTENT_GRAMMAR=off`
+  plus `AISIS_JEV=shadow`) the text reaches Jev first and the guard only labels the log line afterwards. A must-pass safety set in the grammar's back-test pins the phrases;
   a miss fails the nightly gate. No live trace of an emergency exists in the stored traces: this is read from the grammar
   and its tests, not observed.
 - **A timer or a reminder.** The pre-phase intents `timer.set`, `alarm.set` and `reminder.in` are decided by the grammar
@@ -375,7 +386,7 @@ in `git log`); "own repo elsewhere" is the owner's other repository.
 |---|---|---|---|---|---|
 | Yandex Station Mini (rooted) | device | vendor firmware | ↔ quasar (WSS uniproxy); ← kit (sync) | **upstream as-is** (Yandex firmware; root through lite-kit) | lite-kit README; the firmware build is `UNKNOWN` (not read) |
 | aisis-station-kit | device protocol edge | Python 3, `equasar_server.py`, user unit, :18080/:18443 | ← Station; reads our settings overlay | **fork/patched**: upstream `krevetkqqq/lite-kit` (MIT, HEAD `8a82ff3`) plus a local patch to `scripts/equasar_server.py` (+65/−4: injects the local command spotters, merges the dashboard overlay, no outgoing requests to Yandex), published as the patch series [`alex-mextner/aisis-station-kit`](https://github.com/alex-mextner/aisis-station-kit) (branch `patches`) with an apply script | `LICENSE`, `git remote`, `git diff --stat` in the checkout |
-| dns-relay | gateway | Python 3.12 alpine container `…-dns-relay-1`, `dns_forwarder.py` | ← Station DNS → upstream resolvers | **own** (source in a release directory of the unmerged branch `aisis-network-recover`, not in `main`) | file docstring, mounts, `git branch --contains` |
+| dns-relay | gateway | Python 3.12 alpine container `…-dns-relay-1`, `dns_forwarder.py` | ← Station DNS → upstream resolvers | **own** (`services/yandex-station/network/dns_forwarder.py` in `main`; first landed from the October `feat/yandex-chatgpt-backend` work after it was superseded by `services/yandex-station`) | file docstring, mounts, `git log --follow` |
 | tls-voice | gateway | nginx container (image `aisis-yandex-https:3b902d6`), :80/:443 | ← Station → switch | **upstream + our config**: `v3rt3p/https-proxy` (GPL-3.0) at `3b902d6` (author Egor Koleda); the cache checkout it is built from is clean at that commit. A second checkout of the same project has an uncommitted `generate.sh` change and local certificates; whether that change reached the running image is `UNKNOWN` | `git remote`, `git status` of both checkouts |
 | switch-prod | gateway | nginx container (same image), :31115/:31116/:31114 | ← tls-voice → active colour | **own** configuration on that image | `bluegreen/compose.bluegreen.yaml` |
 | quasar-server (blue :31215.., green :31315..) | quasar | TypeScript, Node 25, image `aisis-quasar:*`, API :31116 | ← switch; → STT :31121, adapter :31117, ha-cli :8795, postgres :31119 | **fork/patched** upstream plus an **own** fast-intent layer and overlays; the sources are published as [`alex-mextner/aisis-quasar`](https://github.com/alex-mextner/aisis-quasar) (tag per deployed image; the active image's `/src` was compared with tag `aisis-volume-zero-e859a37b` and is identical, 2026-11-19; deploys still go through the overlays) | see [Where quasar comes from](#where-quasar-comes-from) |
@@ -415,8 +426,8 @@ in `git log`); "own repo elsewhere" is the owner's other repository.
 - **Quasar's licence.** `package.json` says MIT, the shipped `LICENSE` is GPL-3.0 and GitHub reports GPL-3.0. Which governs,
   and what that means for our patches, is not decided here.
 - **Local patches that exist only in working copies:** an uncommitted `generate.sh` in the second https-proxy checkout. A rebuilt machine would lose it. (The lite-kit patch and the quasar sources are now published, see the table.)
-- **Sources outside `main`:** `dns_forwarder.py` (release directory of branch `aisis-network-recover`), `claude_primary.py`
-  (branch `feat/claude-primary-api`, pinned release directories), the dashboard SPA (state directory only).
+- **Sources outside `main`:** `claude_primary.py`
+  (branch `feat/claude-primary-api`, pinned release directories), the dashboard SPA (state directory only). (`dns_forwarder.py` moved into `main` at `services/yandex-station/network/`.)
 - **Original author and licence of `aisis_speaker`:** the installed copy carried none; the repository states it does not
   infer one.
 - **The live brain command and timer configuration:** the adapter's environment was deliberately not read. The traces show

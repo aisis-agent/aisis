@@ -118,6 +118,30 @@ class Caption(unittest.TestCase):
         clip["activation"] = {"ts": 1.0, "transcript": "Алиса"}
         self.assertNotIn("«Алиса» могла исказиться", "\n".join(clipfeed.endpoint_hints(clip)))
 
+    def test_a_name_the_gateway_cut_is_not_reported_as_distorted(self):
+        """Ticket #154: reason wake_cut:<name> means the cut succeeded; the transcript starts with the request on purpose."""
+        clip = clip_row(first_in_dialog=True, transcript="включи свет", reason="wake_cut:Алиса")
+        self.assertNotIn("«Алиса» могла исказиться", "\n".join(clipfeed.endpoint_hints(clip)))
+
+    def test_a_repeated_phrase_keeps_its_own_call_and_alternatives_in_each_caption(self):
+        """Ticket #251: the same phrase twice within 3 s: each clip shows the call that followed it, not the question's."""
+        with tempfile.TemporaryDirectory() as folder:
+            conn = voiceclips.connect(os.path.join(folder, "dialogs.sqlite3"))
+            now = time.time() - 60
+            question = clip_row(id="20261117T160337-aaaaaa", ts=now)
+            reply = clip_row(id="20261117T160339-bbbbbb", ts=now + 2)
+            for row in (question, reply):
+                conn.execute("INSERT INTO voice_clips(id, ts, path, status, transcript, trigger) VALUES (?,?,?,?,?,?)",
+                             (row["id"], row["ts"], "x.wav", "sent", row["transcript"], "vad"))
+            conn.commit()
+            first, second = {**TRACE, "id": 1, "ts": now + 0.6, "reply": "первый"}, {**TRACE, "id": 2, "ts": now + 2.6, "reply": "второй"}
+            with mock.patch.object(clipfeed.dialogstore, "traces_between", return_value=[first, second]):
+                lines_q = [line for _, line in clipfeed.processing_lines(conn, dict(question), now + 2)]
+                lines_r = [line for _, line in clipfeed.processing_lines(conn, dict(reply), now + 30)]
+            conn.close()
+        self.assertTrue(any("первый" in line for line in lines_q) and not any("второй" in line for line in lines_q), lines_q)
+        self.assertTrue(any("второй" in line for line in lines_r) and not any("первый" in line for line in lines_r), lines_r)
+
     def test_without_a_known_address_the_link_line_says_so_and_keeps_the_path(self):
         self.assertEqual(clipfeed.link_line(clip_row(), BASE), "🔗 %s/session/%s" % (BASE, DIALOG))
         self.assertEqual(clipfeed.link_line(clip_row(dialog_id=None), BASE), "🔗 %s/session/clip/20261117T160337-f7efcc" % BASE)
@@ -192,6 +216,34 @@ class FeedPosts(unittest.TestCase):
         self.assertIn("🔗 %s/session/clip/%s" % (BASE, noise), self.sent[0])
         self.assertIn("🚫 отброшено как не-речь: short", self.sent[0])
 
+    def test_an_action_of_the_next_phrase_of_the_dialog_is_not_the_result_of_the_one_before_it(self):
+        """Recorded 2026-11-28: «Пальцы.» (the owner said «Хватит») was posted with «✅ выполнено: on [лампа]». The lamp was turned on by the
+        next phrase of the same dialog, «Включи свет в студии.», 14 s later. That phrase was younger than the 30 s link_dialogs needs, so it
+        had no dialog yet, the first clip's result window found no closing neighbour and ran its default 45 s over the neighbour's action."""
+        dialog = "7c1d2e3f-0000-4000-8000-000000000001"
+        first = self.archive(self.now - 40, status="sent", transcript="Пальцы.")
+        second_at = self.now - 24
+        self.archive(second_at, status="sent", transcript="Включи свет в студии.")
+        acted_at = second_at + 1.1
+        conn = dialogstore.init_db(self.db)
+        conn.execute("INSERT INTO dialogs(id,station,kind,src,ts_start,ts_end,status,heard,answered,actions) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                     (dialog, "M00ZRW3008RAJG", "voice", "docker:x", self.now - 45, self.now - 20, "serverFinished", "[]", "[]",
+                      '[{"ts":"%s","kind":"действие","text":"on [light.studio_ultra_lamp]","res":""}]'
+                      % time.strftime("%H:%M:%S", time.localtime(acted_at))))
+        conn.commit()
+        conn.close()
+        ha_action_log.Journal(ha_action_log.JOURNAL_PATH).write(
+            {"v": 1, "kind": "action", "ts": acted_at, "id": "a-lamp", "service": "light.turn_on", "entities": ["light.studio_ultra_lamp"],
+             "expect": "turn_on", "before": {"light.studio_ultra_lamp": "off"}, "call": {"status": 200, "ms": 40},
+             "verify": {"result": "ok", "reason": "state_matched", "attempts": 1, "ms": 900, "after": {"light.studio_ultra_lamp": "on"}},
+             "reply": {"status": 200, "why": "verified_state"}, "ms": 950})
+        self.assertEqual(self.feed().tick(), 1)          # only the first phrase has settled; the second is 24 s old
+        (caption,) = self.sent
+        self.assertIn("«Пальцы.»", caption)
+        self.assertNotIn("выполнено", caption)           # the first phrase did nothing: the lamp was the second phrase's
+        self.assertNotIn("light.studio_ultra_lamp", caption)
+        self.assertEqual(self.ledger()[first][0], "sent")
+
     def test_a_broken_diagnostics_lookup_never_keeps_the_clip_from_the_owner(self):
         self.archive(self.now - 119, status="sent", transcript="Напомню, выключить грелку через десять минут.")
         with mock.patch.object(dialogstore, "traces_between", side_effect=sqlite3.OperationalError("locked")):
@@ -212,6 +264,62 @@ class FeedPosts(unittest.TestCase):
         self.assertEqual(kwargs["link"], "🔗 %s/session/%s" % (BASE, DIALOG))
         self.assertEqual(self.ledger(), {})
         self.assertEqual(clipfeed.send_replay(self.db, "20261117T000000-aaaaaa"), 1)
+
+    def linked(self, clip_id):
+        conn = cliptruth.connect(self.db)
+        try:
+            return conn.execute("SELECT dialog_id FROM voice_clips WHERE id=?", (clip_id,)).fetchone()[0]
+        finally:
+            conn.close()
+
+    def test_a_clip_stays_with_the_dialog_that_answered_it_when_the_next_dialog_opens_seconds_later(self):
+        # 2026-11-27 18:24, the owner's «Червоный, это какой?»: the dialog that heard and answered it ran 8 s; the websocket recycle that
+        # opened the next (empty) dialog 4.8 s after the clip is inside the new dialog's 5 s lead window and used to take the clip.
+        base = self.now - 80
+        answer = "«Червоный» — это «красный» по-украински. Если про цвет, то это он."
+        conn = dialogstore.init_db(self.db)
+        conn.execute("INSERT INTO dialogs(id,station,kind,src,ts_start,ts_end,status,heard,answered,brain) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                     ("answering", "M00ZRW3008RAJG", "voice", "docker:x", base, base + 7.7, "serverFinished", '["Червоный, это какой?"]',
+                      '["%s"]' % answer, '[{"prompt":"Червоный, это какой?","answer":"%s","ts":%s}]' % (answer, base + 4)))
+        conn.execute("INSERT INTO dialogs(id,station,kind,src,ts_start,ts_end,status) VALUES(?,?,?,?,?,?,?)",
+                     ("recycled", "M00ZRW3008RAJG", "voice", "docker:x", base + 5.6, base + 5.6, "webSocketClose"))
+        conn.commit()
+        conn.close()
+        self.archive(base + 0.41, status="blacklist", reason="hallucination", transcript="Субтитры делал DimaTorzok", voiced_ms=300)
+        request = self.archive(base + 0.79, status="sent", reason="wake_cut:Алиса", transcript="Червоный, это какой?")
+        self.assertEqual(self.feed().tick(), 2)
+        caption = next(text for text in self.sent if "Червоный" in text)
+        self.assertIn("💬 ответ ИИ: " + answer, caption)
+        self.assertNotIn("ответ не найден", caption)
+        self.assertIn("🔗 %s/session/answering" % BASE, caption)
+        self.assertEqual(self.linked(request), "answering")
+
+    def test_a_clip_cut_before_the_first_dialog_line_still_joins_the_dialog_that_starts_next(self):
+        # «Dialog started» can trail the first clip of a dialog by a moment: with no dialog started earlier, the nearest one to start joins it.
+        base = self.now - 80
+        conn = dialogstore.init_db(self.db)
+        for dialog_id, start in (("soon", base + 3), ("later", base + 4.5)):
+            conn.execute("INSERT INTO dialogs(id,station,kind,src,ts_start,ts_end,status) VALUES(?,?,?,?,?,?,?)",
+                         (dialog_id, "M00ZRW3008RAJG", "voice", "docker:x", start, start + 2, "serverFinished"))
+        conn.commit()
+        conn.close()
+        clip = self.archive(base, status="sent", transcript="включи свет")
+        voiceclips.link_dialogs(self.db)
+        self.assertEqual(self.linked(clip), "soon")
+
+    def test_a_dialog_that_just_ended_does_not_take_the_clip_of_the_next_dialog_that_starts_after_it(self):
+        # Chained commands: the wake word of the second is archived after the first dialog ended (inside its 15 s tail) and before the
+        # second dialog's «started» line; the clip belongs to the second.
+        base = self.now - 80
+        conn = dialogstore.init_db(self.db)
+        for dialog_id, start, end in (("ended", base - 10, base - 2), ("next", base + 0.4, base + 6)):
+            conn.execute("INSERT INTO dialogs(id,station,kind,src,ts_start,ts_end,status) VALUES(?,?,?,?,?,?,?)",
+                         (dialog_id, "M00ZRW3008RAJG", "voice", "docker:x", start, end, "serverFinished"))
+        conn.commit()
+        conn.close()
+        clip = self.archive(base, status="activation", transcript="Алиса")
+        voiceclips.link_dialogs(self.db)
+        self.assertEqual(self.linked(clip), "next")
 
 
 if __name__ == "__main__":

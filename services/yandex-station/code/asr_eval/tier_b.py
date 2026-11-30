@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import fcntl
 import hashlib
 import json
 import math
@@ -59,6 +60,7 @@ DEFAULT_MODELS = Path.home() / ".local/share/aisis/corpus/confusables/tts-models
 STATE_ENV = Path.home() / ".local/share/aisis/bluegreen-state/state.env"
 REPLAY_TOOL = Path(__file__).resolve().parent.parent / "intent_grammar/tools/replay_quasar.mts"
 GOOD_OUTCOMES = frozenset(("correct", "brain_ok", "dropped", "no_action"))
+ACTION_METADATA = ("trace", "via")   # how the fast layer reached a decision (parser path, match trace), not what it decided: never compared
 BAR = {"clean": 0.95, "snr5": 0.85}
 
 
@@ -263,6 +265,12 @@ def replay_texts(directory: Path, texts: set[str], image: str | None = None) -> 
     belong to one image and one replay tool (`quasar-replay.identity`): another image, a rebuilt tag or an edited tool replays everything."""
     directory = directory.resolve()   # docker -v wants an absolute source
     directory.mkdir(parents=True, exist_ok=True)
+    with private.owner_only(), open(directory / "quasar-replay.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)   # two score runs on one directory share the temp file and the marker: one regenerates, the other then finds the cache
+        return _replay_locked(directory, texts, image)
+
+
+def _replay_locked(directory: Path, texts: set[str], image: str | None) -> dict[str, Replayed]:
     replay = directory / "quasar-replay.jsonl"
     marker = directory / "quasar-replay.identity"
 
@@ -274,6 +282,8 @@ def replay_texts(directory: Path, texts: set[str], image: str | None = None) -> 
             if line.strip():
                 record = json.loads(line)
                 action = record.get("action")
+                if isinstance(action, dict):
+                    action = {key: value for key, value in action.items() if key not in ACTION_METADATA}
                 found[str(record["text"]).strip()] = Replayed(bool(record["handled"]), record.get("via"),
                                                               None if action is None else json.dumps(action, sort_keys=True, ensure_ascii=False))
         return found
@@ -312,6 +322,8 @@ def judge(grammar: Any, decide: Callable[[Any], Any], record: dict, row_index: i
     «выключи свет» is a fast execute too, and a wrong one."""
     from intent_grammar import backtest
     quasar = replay.get(text.strip(), NOT_HANDLED)
+    if not normalize(text) and truth_of(record["expect"]) not in (grammar.backtest.get("unaddressed") or {}):
+        return "missed"   # production discards an empty transcript: an addressed phrase gets no answer, not even the brain's
     row = backtest.Row(f"{row_index}-{label}", text, truth_of(record["expect"]), "synthetic", "dev", quasar.handled, expect=record["expect"], quasar_via=quasar.via)
     decision = decide(row)
     outcome = backtest.classify(row, decision, grammar)
@@ -385,7 +397,7 @@ def weakest_domains(scored: list[dict], engine: str, condition: str, count: int 
     by_domain: dict[str, list[bool]] = defaultdict(list)
     for row in scored:
         if row["engine"] == engine and row["condition"] == condition:
-            by_domain[row["domain"]].append(row["outcome"] in GOOD_OUTCOMES)
+            by_domain[row["domain"] or "(none)"].append(row["outcome"] in GOOD_OUTCOMES)
     ranked = sorted(((name, sum(good) / len(good), len(good)) for name, good in by_domain.items()), key=lambda item: (item[1], item[0]))
     return ranked[:count]
 
@@ -482,10 +494,11 @@ def format_table(table: dict[str, dict[str, dict[str, Any]]], engines: Sequence[
     return "\n".join(lines)
 
 
-def withhold_incomplete(bars: dict[str, dict[str, Any]], missing: dict[str, int], baseline: str) -> dict[str, dict[str, Any]]:
-    """A bar is only issued on complete evidence: an engine that lacks results (or has failed ones) for part of the manifest, and every
-    engine when the baseline lacks some, gets `incomplete: true` and every bar false (a rate over the few clips done proves nothing)."""
-    blocked = set(missing) if missing.get(baseline) else {engine for engine, count in missing.items() if count}
+def withhold_incomplete(bars: dict[str, dict[str, Any]], missing: dict[str, int], baseline: str, plan_gap: str | None = None) -> dict[str, dict[str, Any]]:
+    """A bar is only issued on complete evidence: an engine that lacks results (or has failed or stale ones) for part of the manifest, and
+    every engine when the baseline lacks some, gets `incomplete: true` and every bar false (a rate over the few clips done proves nothing).
+    Every engine is held when the manifest is not the whole corpus, voice and condition plan (`plan_gap`)."""
+    blocked = set(bars) | set(missing) if plan_gap else set(missing) if missing.get(baseline) else {engine for engine, count in missing.items() if count}
     return {engine: ({**{name: False for name in verdict}, "incomplete": True} if engine in blocked else verdict) for engine, verdict in bars.items()}
 
 
@@ -498,13 +511,46 @@ def check_fixtures(manifest: list[dict], corpus: list[dict]) -> None:
             raise ValueError(f"corpus changed since the clips were built (row {row}, clip {clip['id']}): rebuild the fixtures")
 
 
+def current_sha(path: Path) -> str | None:
+    """Fingerprint of the clip file as it is now (the one `wyoming_batch.run` stamps on a result line); None when it is unreadable."""
+    from asr_eval import wyoming_batch
+    try:
+        return wyoming_batch.audio_sha(wyoming_batch.read_wav(path))
+    except (OSError, EOFError, ValueError, wave.Error):
+        return None
+
+
+def fresh_results(results: dict[str, dict], shas: dict[str, str | None]) -> dict[str, dict]:
+    """The result lines that belong to the audio the fixtures hold now. A fixture rebuilt under the same clip id leaves the transcript of
+    the OLD audio in the result file: a line whose fingerprint differs from the current clip's, or that has none to compare, counts as
+    missing (the clip is transcribed again by `run`)."""
+    return {clip_id: row for clip_id, row in results.items() if shas.get(clip_id) is not None and row.get("sha") == shas[clip_id]}
+
+
+def coverage_gap(manifest: list[dict], corpus: list[dict]) -> str | None:
+    """Why the manifest is not the whole plan of the corpus as it is now (None when it is): a smoke build (`build --limit`), a corpus row
+    appended after the build, a missing bar condition or a clip dropped from the manifest. Scoring on such a manifest evaluates only part
+    of the corpus, so no acceptance bar may rest on it."""
+    conditions = sorted({clip["condition"] for clip in manifest})
+    absent = [condition for condition in BAR if condition not in conditions]
+    if absent:
+        return f"no clips for the bar conditions {absent}"
+    planned = {row["id"] for row in manifest_rows(corpus, conditions)}
+    have = [clip["id"] for clip in manifest]
+    if set(have) != planned or len(have) != len(planned):
+        return f"the manifest holds {len(set(have))} of the {len(planned)} clips planned for the corpus ({len(corpus)} rows) and conditions {conditions}: rebuild the fixtures without --limit"
+    return None
+
+
 def score(directory: Path, engines: Sequence[str], corpus_path: Path, baseline: str, route_text: str, image: str | None) -> dict[str, Any]:
     import intent_route
     from asr_eval import wyoming_batch
     corpus = load_corpus(corpus_path)
     manifest = [json.loads(line) for line in (directory / "manifest.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
     check_fixtures(manifest, corpus)
-    results = {engine: wyoming_batch.load(directory / f"results-{engine}.jsonl") for engine in engines}
+    shas = {clip["id"]: current_sha(directory / clip["path"]) for clip in manifest}
+    results = {engine: fresh_results(wyoming_batch.load(directory / f"results-{engine}.jsonl"), shas) for engine in engines}
+    plan_gap = coverage_gap(manifest, corpus)
     missing = {engine: sum(clip["id"] not in results[engine] or bool(results[engine][clip["id"]].get("err")) for clip in manifest) for engine in engines}
     texts = {record["text"] for record in corpus}
     for engine in engines:
@@ -523,9 +569,11 @@ def score(directory: Path, engines: Sequence[str], corpus_path: Path, baseline: 
     for engine, verdict in relative_bars(paired).items():
         bars.setdefault(engine, {}).update(verdict)
     summary = {"route_text": route_text, "baseline": baseline, "missing_clips": missing, "table": table, "paired": paired,
-               "bars": withhold_incomplete(bars, missing, baseline)}
+               "plan_gap": plan_gap, "bars": withhold_incomplete(bars, missing, baseline, plan_gap)}
     (directory / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     print(f"route_text={route_text}  clips in manifest={len(manifest)}  missing results per engine={missing}")
+    if plan_gap:
+        print(f"ACCEPTANCE BARS WITHHELD: {plan_gap}")
     print(format_table(table, engines))
     for engine in engines:
         for cond in sorted(table.get(engine, {})):

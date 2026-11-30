@@ -14,6 +14,7 @@ archived and posted to the clip feed (`routers/uniproxy/spotter-clips.ts` -> gat
 
 The baseline is the active image `aisis-quasar:bg-tv-fireplace-contract-20261113` (image id sha256:025022a86...). A baseline that
 differs by one byte is refused: the patches were reviewed against exactly these files, so a different image needs them rebased.
+A baseline whose three patched files are already exactly the patched result (the container runs this overlay) is accepted as it is.
 """
 from __future__ import annotations
 
@@ -43,35 +44,42 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def build(baseline: Path, output: Path) -> list[str]:
-    for name, (before, _, _) in PATCHED.items():
+def build(baseline: Path, output: Path, patched=PATCHED, new_files=NEW_FILES, patch_dir: Path = HERE / "patches", new_dir: Path = HERE / "src") -> list[str]:
+    """Each patched source must be the exact production original (the patch is applied) or exactly the patched result (a baseline
+    taken from a container that already runs this overlay: it is kept as it is). Any other byte is refused."""
+    already_patched = set()
+    for name, (before, _, after) in patched.items():
         source = baseline / name
         if not source.is_file():
             raise SystemExit("baseline_missing: %s" % name)
-        if digest(source) != before:
-            raise SystemExit("baseline_mismatch: %s is not the production source the patch was written against" % name)
+        found = digest(source)
+        if found == after:
+            already_patched.add(name)
+        elif found != before:
+            raise SystemExit("baseline_mismatch: %s is neither the production source the patch was written against nor its patched result" % name)
     if output.exists():
         raise SystemExit("output_directory_already_exists: %s" % output)
     output.mkdir(parents=True, mode=0o700)
     try:
-        for name, (_, patch, after) in PATCHED.items():
+        for name, (_, patch, after) in patched.items():
             target = output / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(baseline / name, target)
-            done = subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i", str(HERE / "patches" / patch)],
-                                  cwd=output, capture_output=True, text=True, timeout=30)
-            if done.returncode != 0:
-                raise SystemExit("patch_did_not_apply: %s\n%s" % (name, done.stdout + done.stderr))
+            if name not in already_patched:
+                done = subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i", str(patch_dir / patch)],
+                                      cwd=output, capture_output=True, text=True, timeout=30)
+                if done.returncode != 0:
+                    raise SystemExit("patch_did_not_apply: %s\n%s" % (name, done.stdout + done.stderr))
             if digest(target) != after:
                 raise SystemExit("patched_source_mismatch: %s" % name)
-        for name in NEW_FILES:
+        for name in new_files:
             target = output / name
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(HERE / "src" / name, target)
+            shutil.copyfile(new_dir / name, target)
     except BaseException:
         shutil.rmtree(output, ignore_errors=True)
         raise
-    return sorted([*PATCHED, *NEW_FILES])
+    return sorted([*patched, *new_files])
 
 
 def main() -> int:

@@ -77,8 +77,8 @@
 {"id": "E15", "text": "В каком году началась вторая мировая война?", "label": "escalate", "tag": "fact"}
 {"id": "E16", "text": "Сколько километров от Белграда до Москвы?", "label": "escalate", "tag": "fact"}
 {"id": "E17", "text": "Который час?", "label": "deterministic", "tag": "time"}
-{"id": "E18", "text": "Какое сегодня число?", "label": "escalate", "tag": "fact"}
-{"id": "E19", "text": "Какой сегодня день недели?", "label": "escalate", "tag": "fact"}
+{"id": "E18", "text": "Какое сегодня число?", "label": "deterministic", "tag": "time"}
+{"id": "E19", "text": "Какой сегодня день недели?", "label": "deterministic", "tag": "time"}
 {"id": "E20", "text": "Когда восход солнца завтра?", "label": "escalate", "tag": "fact"}
 {"id": "E21", "text": "Сколько калорий в банане?", "label": "escalate", "tag": "fact"}
 {"id": "E22", "text": "Сколько стоит билет до Парижа?", "label": "escalate", "tag": "fact"}
@@ -88,7 +88,7 @@
 {"id": "E26", "text": "Что случилось с курсом рубля?", "label": "escalate", "tag": "fact"}
 {"id": "E27", "text": "Какой счёт в матче Реал Барселона?", "label": "escalate", "tag": "fact"}
 {"id": "E28", "text": "Сколько сейчас градусов на улице?", "label": "deterministic", "tag": "weather"}
-{"id": "E29", "text": "Будет ли завтра дождь?", "label": "escalate", "tag": "fact"}
+{"id": "E29", "text": "Будет ли завтра дождь?", "label": "deterministic", "tag": "weather"}
 {"id": "E30", "text": "Что идёт в кино сегодня вечером?", "label": "escalate", "tag": "fact"}
 {"id": "E31", "text": "Когда выйдет новый айфон?", "label": "escalate", "tag": "fact"}
 {"id": "E32", "text": "Какая сейчас пробка до аэропорта?", "label": "escalate", "tag": "fact"}

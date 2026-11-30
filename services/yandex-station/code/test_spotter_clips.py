@@ -159,6 +159,36 @@ class ArchiveSpotterClip(unittest.TestCase):
         self.assertEqual(self.row(first["clip"])["dialog_id"], "first")
         self.assertEqual(self.row(second["clip"])["dialog_id"], "second")
 
+    def test_two_identical_commands_with_delayed_audio_link_one_recording_to_each_dialog(self):
+        """Ticket #122: two «пауза» five seconds apart, each recording arriving late: the first would pick the second dialog by nearness."""
+        base = time.time() - 600
+        self.insert_dialog("first", "text", base, base + 0.6, text="пауза")
+        self.insert_dialog("second", "text", base + 5, base + 5.6, text="пауза")
+        first = spotter_clips.archive(self.db, ogg_opus(1.0), "пауза", sent_ms=str(int((base + 7.5) * 1000)), now=base + 9)    # closer to «second»
+        second = spotter_clips.archive(self.db, ogg_opus(1.0), "пауза", sent_ms=str(int((base + 12) * 1000)), now=base + 14)
+        voiceclips.link_dialogs(self.db)
+        self.assertEqual(self.row(first["clip"])["dialog_id"], "first")
+        self.assertEqual(self.row(second["clip"])["dialog_id"], "second")
+
+    def test_a_dialog_another_recording_holds_is_not_offered_again(self):
+        base = time.time() - 600
+        self.insert_dialog("only", "text", base, base + 0.6, text="пауза")
+        one = spotter_clips.archive(self.db, ogg_opus(1.0), "пауза", sent_ms=str(int((base + 0.3) * 1000)), now=base + 2)
+        voiceclips.link_dialogs(self.db)
+        again = spotter_clips.archive(self.db, ogg_opus(1.0), "пауза", sent_ms=str(int((base + 1) * 1000)), now=base + 3)
+        voiceclips.link_dialogs(self.db)
+        self.assertEqual(self.row(one["clip"])["dialog_id"], "only")
+        self.assertIsNone(self.row(again["clip"])["dialog_id"])
+
+    def test_the_dialog_lookup_uses_the_ts_start_index(self):
+        conn = sqlite3.connect(":memory:")
+        try:
+            conn.executescript(dialogstore.SCHEMA)
+            plan = " ".join(row[-1] for row in conn.execute("EXPLAIN QUERY PLAN " + voiceclips.DIALOGS_AROUND, ("voice", 0, 1, 0)))
+        finally:
+            conn.close()
+        self.assertIn("dialogs_ts", plan)
+
     def test_a_command_the_device_ran_alone_does_not_join_a_neighbours_dialog(self):
         base = time.time() - 600
         self.insert_dialog("light", "text", base, base + 1, text="включи свет")

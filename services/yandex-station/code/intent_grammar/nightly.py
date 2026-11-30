@@ -38,6 +38,7 @@ DEFAULT_OUT = "~/.local/share/aisis/intent-nightly"
 LAUNCHER = "~/.agents/skills/rig-detached-omp/rig-detached-omp"
 CLUSTER_SIMILARITY = 0.5
 MAX_CLUSTERS = 40
+UNREAD_PREFIXES = ("asr.", "refuse.unknown")   # decisions that say the grammar could not read the phrase: not an answer
 JEV_CLUSTER_LIMIT = 25          # clusters whose representative is shown to Jev per night
 JEV_MIN_CONFIDENCE = 0.8        # below it Jev's answer is no label
 CORPUS_FILE = "real-voice-nightly-labelled.jsonl"     # the nightly's own append-only file (a real source by name)
@@ -309,9 +310,11 @@ def prepare(*, grammar_path: str | Path | None, corpus: str | None, db: str, hou
     withheld = len(heard) - len(visible)
     classified = [(item, decide(SimpleNamespace(text=item.text, quasar=False, quasar_tier=None))) for item in heard]
     by_layer = Counter(item.layer for item in heard)
-    answered_now = [item for item, decision in classified if decision is not None and item.layer != "fast"]
-    open_items = [item for item, decision in classified if item.layer != "fast" and (decision is None or decision.intent.startswith(("asr.", "refuse.unknown")))
-                  and backtest.split_of(item.text, holdout) != "holdout"]
+    # One predicate splits the non-fast rows: a row is either answered by a real intent or open (no decision, or a decision
+    # that only says the grammar could not read it).
+    unread = [(item, decision is None or decision.intent.startswith(UNREAD_PREFIXES)) for item, decision in classified if item.layer != "fast"]
+    answered_now = [item for item, is_open in unread if not is_open]
+    open_items = [item for item, is_open in unread if is_open and backtest.split_of(item.text, holdout) != "holdout"]
     clusters = cluster_texts(grammar, [item.text for item in open_items])[:MAX_CLUSTERS]
 
     descriptions = {i.id: "; ".join(example.say for example in i.examples[:2]) for i in standalone_intents(grammar) if i.examples}
@@ -424,7 +427,7 @@ STEPS_LIVE = """1. Read `summary.json`: the gate was green when the night began 
    (c) two intents overlap: consolidate; (d) it belongs to the brain (knowledge, advice, chit-chat, garbled): leave it and say why in the PR body. A phrase seen once is not a pattern.
    Edit only `services/yandex-station/code/intent_grammar/grammar/ru.yaml` (and the tests that pin it). Write new examples and negatives as paraphrases of your own.
 3. In `services/yandex-station/code`: `python3 -m intent_grammar check && python3 -m intent_grammar compile`, then
-   `python3 -m unittest test_intent_grammar test_intent_route`, then `python3 -m intent_grammar backtest --route combined --gate --no-latest --previous {latest}`.
+   `./run_grammar_tests.sh` (the tests under CI's Python 3.12 and pinned dependencies: this host's `python3` lacks aiohttp, so never run those tests with plain `python3`), then `python3 -m intent_grammar backtest --route combined --gate --no-latest --previous {latest}`.
    The proposal survives only if the gate holds: no row got worse than in the previous promoted report (row by row, no tolerance: handled -> missed/wrong and missed -> wrong fail,
    wrong -> abstained is an improvement), none lost or relabelled, the held-out checks (`gate.holdout`: the interval test and the point floor switch on with the addressed-row count), no new false trigger or wrong action, pinned examples pass, and the emergency safety set (`gate.safety`) still reads as `refuse.emergency`.
    A change that breaks the gate is dropped or narrowed; never lower a gate floor, never edit the corpus, never look at held-out texts. Nothing survives, or the diff
@@ -441,10 +444,12 @@ STEPS_LIVE = """1. Read `summary.json`: the gate was green when the night began 
    just stop. Run `review brainstorm "<the gate, what it demands, what blocks it>" --task 107` (see `review help brainstorm`) to work out how to satisfy
    the gate properly from the architecture point of view, a refactor included when that is what the gate asks for, do it, and continue from step 3.
    Put the brainstorm outcome and what you did in the PR body (no PR: in the report). {hatch}
-6. Report (aggregates only, no phrases, no local paths): add a comment to the open issue titled "Nightly intent loop reports" in this repository, creating it
-   if absent, then send exactly ONE short Telegram message with `tg`: date, share answered without a model, coverage and correctness against the 90 % goal,
+6. Report (aggregates only, no phrases, no local paths): write the text to a file and run `task comment 164 --body-file <file>` (issue 164, "Nightly intent loop reports",
+   https://github.com/aisis-agent/aisis/issues/164; raw `gh issue` commands are refused by the block-raw-ticket hook; `task new` only if issue 164 is gone), then send exactly ONE short Telegram message with `tg`: date, share answered without a model, coverage and correctness against the 90 % goal,
    held-out numbers, gate state, the PR number and merged/not merged or «без предложений».
-7. Write the handoff file `{handoff}` as JSON: date, mode, gate_ok, pr (number or null), merged (true/false), proposal (what changed by intent id, or why nothing),
+7. Clean up: no change survived, so no PR exists, and the worktree is clean with no commits? Then, from the repository root, `rig worktree remove intent-nightly-{date}`
+   (it refuses unless nothing is lost). A night that opened a PR keeps its worktree until the PR is merged.
+8. Write the handoff file `{handoff}` as JSON: date, mode, gate_ok, pr (number or null), merged (true/false), proposal (what changed by intent id, or why nothing),
    gates_blocked (list), hatch_requested (true/false), issue_comment_url, coverage numbers. Then stop. Finish within 3 hours (the review queue is shared and can be slow)."""
 
 STEPS_BLOCKED = """The gate is RED before any change of tonight. Failed rules (rule names and numbers only):
@@ -455,7 +460,7 @@ Tonight nothing is committed, pushed, put into a pull request or shipped, whatev
    satisfy the gate properly from the architecture point of view, a refactor included. Never lower a floor, never edit the corpus, never look at held-out
    texts, never remove a phrase from the safety set: a gate that fails is satisfied, not argued with. A missing or unusable baseline (`no baseline`, `baseline unusable`) is not yours to create: `--init-baseline` is the owner's act, so report it and fix nothing around it.
 2. Do the fix in your worktree and check it with `python3 -m intent_grammar check && python3 -m intent_grammar compile`,
-   `python3 -m unittest test_intent_grammar test_intent_route` and `python3 -m intent_grammar backtest --route combined --gate --no-latest --previous {latest}`.
+   `./run_grammar_tests.sh` (the tests under CI's Python 3.12 and pinned dependencies: this host's `python3` lacks aiohttp, so never run those tests with plain `python3`) and `python3 -m intent_grammar backtest --route combined --gate --no-latest --previous {latest}`.
 3. Write `{out}/proposal.patch` (the `git diff` of your worktree), `{out}/brainstorm.md` (what the brainstorm settled and what you did) and `{out}/report.md`
    (aggregates only: which rules failed, what the fix does, the gate state with it). Do NOT run `review diff`, `git commit`, `git push`, `gh pr create` or `gh ship`;
    no issue comment and no Telegram: the loop already told the owner. Leave the worktree in place.

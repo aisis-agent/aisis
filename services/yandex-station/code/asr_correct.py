@@ -193,6 +193,24 @@ def lost_on_off(raw: str, corrected: str) -> bool:
     return any(fixed[0] in group and all(verb.endswith(heard[0]) for verb in group) for group in _OPPOSITES)
 
 
+MIN_COMMAND_WORDS = 2
+_WAKE_NAMES = ("алиса", "яндекс")
+
+
+def wake_fragment(raw: str) -> bool:
+    """«Лисы.», «лиса», «яндек»: every heard word is a piece of the wake word, not something said after it."""
+    heard = words(raw)
+    return bool(heard) and all(any(difflib.SequenceMatcher(None, word, name).ratio() >= 0.6 for name in _WAKE_NAMES) for word in heard)
+
+
+def invents_a_command(raw: str, corrected: str) -> bool:
+    """A wake-word fragment or a single word turned into a phrase with words it never had (ticket #90: «Лисы.» -> «включи Звери»): there is
+    nothing to repair in a fragment, and an artist, device or number that was not heard is a guess."""
+    if wake_fragment(raw):
+        return words(raw) != words(corrected)   # whatever it was turned into
+    return len(words(raw)) < MIN_COMMAND_WORDS and bool(invented_words(raw, corrected))
+
+
 def decide(verdict: Verdict, raw: str, settings: dict[str, Any]) -> dict[str, Any]:
     """The response the container acts on: `mode` is act | confirm | ignore, nothing else needs interpreting."""
     changed = verdict.usable() and words(verdict.text) != words(raw)
@@ -208,8 +226,11 @@ def decide(verdict: Verdict, raw: str, settings: dict[str, Any]) -> dict[str, An
         # A cut-off «ключи» cannot tell on from off, however sure the model sounds.
         if mode == "act" and lost_on_off(raw, verdict.text):
             mode = "confirm"
+        if mode != "ignore" and invents_a_command(raw, verdict.text):
+            mode = "ignore"   # not even offered back: «включи Звери?» to someone who only said the name
+    added = len(invented_words(raw, verdict.text)) if verdict.usable() and changed else 0
     return {"text": verdict.text if verdict.usable() else raw, "confidence": verdict.confidence,
-            "intent": verdict.intent, "changed": changed, "mode": mode}
+            "intent": verdict.intent, "changed": changed, "mode": mode, "added": added}
 
 
 def unfit(text: str, settings: dict[str, Any]) -> bool:
@@ -357,7 +378,7 @@ class Corrector:
 
 LOG_SCHEMA = ("CREATE TABLE IF NOT EXISTS asr_corrections(id INTEGER PRIMARY KEY, ts REAL NOT NULL, raw TEXT NOT NULL, "
               "corrected TEXT NOT NULL, confidence REAL, intent TEXT, mode TEXT NOT NULL, status TEXT NOT NULL, "
-              "ms INTEGER, model TEXT, source TEXT)",
+              "ms INTEGER, model TEXT, source TEXT, added INTEGER NOT NULL DEFAULT 0)",
               "CREATE INDEX IF NOT EXISTS asr_corrections_ts ON asr_corrections(ts)")
 
 
@@ -368,10 +389,12 @@ def log_correction(db_path: str, raw: str, result: dict[str, Any], source: str =
             conn.execute("PRAGMA journal_mode=WAL")
             for statement in LOG_SCHEMA:
                 conn.execute(statement)
-            conn.execute("INSERT INTO asr_corrections(ts,raw,corrected,confidence,intent,mode,status,ms,model,source) "
-                         "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            if "added" not in {row[1] for row in conn.execute("PRAGMA table_info(asr_corrections)")}:   # a table made before #90
+                conn.execute("ALTER TABLE asr_corrections ADD COLUMN added INTEGER NOT NULL DEFAULT 0")
+            conn.execute("INSERT INTO asr_corrections(ts,raw,corrected,confidence,intent,mode,status,ms,model,source,added) "
+                         "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                          (time.time(), raw, result["text"], result["confidence"], result["intent"], result["mode"],
-                          result["status"], result["ms"], result["model"], source))
+                          result["status"], result["ms"], result["model"], source, result.get("added", 0)))
             conn.commit()
         finally:
             conn.close()

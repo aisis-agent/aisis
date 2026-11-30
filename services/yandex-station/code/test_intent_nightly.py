@@ -374,6 +374,24 @@ class PrepareTests(StoreFixture):
         summary = self.summary(out)
         self.assertEqual(summary["grammar_would_answer_now"], 1)       # the time question; the light command is classified but not executable
 
+    def test_a_garbled_decision_is_open_not_answered_and_the_two_partition_the_brain_rows(self):
+        db = self.dir / "partition.sqlite3"
+        make_store(db, [
+            ("voice", NOW - 100, [("user", "speech", "Выключи свет в студии."), ("event", "intent", "off lights")]),
+            ("voice", NOW - 200, [("user", "speech", "хм ладно"), ("assistant", "reply", "…")]),      # asr.garbage_short
+            ("voice", NOW - 300, [("user", "speech", "который час"), ("assistant", "reply", "…")]),    # time.now
+        ])
+        self.write_corpus()
+        out = nightly.prepare(grammar_path=self.bundle({}), corpus=str(self.corpus), db=str(db), hours=1.0, out_root=str(self.out), now=NOW)
+        summary = self.summary(out)
+        self.assertEqual(summary["utterances"], 3)
+        self.assertEqual(summary["grammar_would_answer_now"], 1)
+        self.assertEqual(summary["answered_without_model_share"], round(2 / 3, 4))
+        today = [json.loads(line) for line in (out / "today.jsonl").read_text(encoding="utf-8").splitlines()]
+        brain = [row for row in today if row.get("layer") != "fast"]
+        self.assertEqual(summary["open"] + summary["grammar_would_answer_now"] + summary["held_out_withheld"], len(brain))
+        self.assertIn("хм ладно", (out / "clusters.json").read_text(encoding="utf-8"))
+
     def test_the_goal_is_reported_with_its_gap_and_never_gated(self):
         out = self.prepare(gate={"goal": {"split": "real/all", "coverage": 0.9, "correct": 0.9}})
         summary = self.summary(out)
@@ -740,6 +758,31 @@ class MorningTests(unittest.TestCase):
         argv = run.call_args.args[0]
         self.assertEqual(argv[:3], ["harness", "tasks", "new"])
         self.assertIn("--title", argv)
+
+
+class BriefTests(unittest.TestCase):
+    def live(self):
+        out = Path("/tmp/out")
+        return nightly.STEPS_LIVE.format(hatch="", date="2026-11-30", out=out, corpus=out, latest=out / "latest.json", handoff=out / "handoff.json")
+
+    def test_the_test_step_runs_under_the_ci_interpreter(self):
+        steps = self.live()
+        self.assertEqual(steps.count("./run_grammar_tests.sh"), 1)
+        self.assertNotIn("python3 -m unittest", steps)
+        self.assertNotIn("python3 -m unittest", nightly.STEPS_BLOCKED)
+        self.assertIn("./run_grammar_tests.sh", nightly.STEPS_BLOCKED)
+        script = (Path(__file__).resolve().parent / "run_grammar_tests.sh").read_text(encoding="utf-8")
+        self.assertIn("-p 3.12", script)
+        self.assertIn("requirements-ci.txt", script)
+
+    def test_the_report_goes_through_task_cli_to_issue_164(self):
+        steps = self.live()
+        self.assertIn("task comment 164", steps)
+        self.assertIn("task new", steps)
+        self.assertIn("issues/164", steps)
+
+    def test_a_no_proposal_night_removes_its_clean_worktree(self):
+        self.assertIn("rig worktree remove intent-nightly-2026-11-30", self.live())
 
 
 class UnitTests(unittest.TestCase):

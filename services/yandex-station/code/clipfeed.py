@@ -174,6 +174,8 @@ def describe_result(clip: dict, dialog: dict | None, window_end: float) -> str:
     reason = clip.get("reason") or ""
     if clip["status"] == "gate":
         return "🚫 отброшено как не-речь: %s" % (reason or "гейт")
+    if reason == "heard_elsewhere":
+        return "👥 ту же фразу услышала другая колонка, ответила она"
     if clip["status"] == "blacklist":
         return "🧹 отфильтровано как галлюцинация: %s" % (reason or "чёрный список")
     heard = _norm(clip.get("transcript") or "")
@@ -227,12 +229,15 @@ REPLY_FOOTER = "↩ Реплай = что сказали на самом дел�
 
 
 def window_end(conn: sqlite3.Connection, clip: dict) -> float:
-    """The clip's result window closes at the next clip of the same dialog (or 45 s)."""
+    """The clip's result window closes at the next clip of the same dialog (or 45 s). A later phrase that no dialog holds yet closes it too:
+    link_dialogs attaches only clips older than 30 s, the feed posts at 35 s, so the phrase said 14 s after this one is unlinked when this
+    one is posted, and an action it ran would be read as this clip's (the 2026-11-28 «Пальцы.» post that «turned the lamp on»)."""
+    horizon = clip["ts"] + trace_view.EVIDENCE_OPEN_S
+    nexts = [conn.execute("SELECT MIN(ts) FROM voice_clips WHERE dialog_id IS NULL AND status IN ('sent', ?) AND ts>? AND ts<?",
+                          (trace_view.WAKE_STATUS, clip["ts"], horizon)).fetchone()[0]]
     if clip.get("dialog_id"):
-        row = conn.execute("SELECT MIN(ts) FROM voice_clips WHERE dialog_id=? AND ts>?", (clip["dialog_id"], clip["ts"])).fetchone()
-        if row and row[0]:
-            return row[0]
-    return clip["ts"] + 45
+        nexts.append(conn.execute("SELECT MIN(ts) FROM voice_clips WHERE dialog_id=? AND ts>?", (clip["dialog_id"], clip["ts"])).fetchone()[0])
+    return min((ts for ts in nexts if ts), default=horizon)
 
 
 def endpoint_hints(clip: dict) -> list[str]:
@@ -249,7 +254,8 @@ def endpoint_hints(clip: dict) -> list[str]:
     if clip.get("voiced_ms") is not None and clip["voiced_ms"] < SHORT_SPEECH_MS:
         lines.append("⚠ речи всего %s мс: начало или конец могли обрезаться" % clip["voiced_ms"])
     first = _norm(heard).split(" ")[0] if heard else ""
-    if clip.get("first_in_dialog") and not clip.get("activation") and first and not first.startswith(WAKE_WORDS):
+    cut_name = (clip.get("reason") or "").startswith("wake_cut:")   # the gateway cut the name off this clip's head: the transcript starts with the request
+    if clip.get("first_in_dialog") and not clip.get("activation") and not cut_name and first and not first.startswith(WAKE_WORDS):
         lines.append("⚠ первая реплика диалога начинается с «%s», а не со слова активации: «Алиса» могла исказиться" % first)
     return lines
 
@@ -321,19 +327,46 @@ def evidence_caption_lines(evidence: dict | None, traces: list[dict]) -> list[tu
     return trace_view.evidence_lines(evidence, traces)
 
 
+def sibling_clips(conn: sqlite3.Connection, clip: dict, end: float) -> list[dict]:
+    """Other sent clips with the same phrase whose call could be taken for this clip's (the owner repeating a phrase seconds after the
+    question): {"id", "ts"}. Only a hint for assigning calls; a failure means no siblings."""
+    wanted = trace_view.norm(clip.get("transcript"))
+    if not wanted:
+        return []
+    try:
+        rows = conn.execute("SELECT id, ts, transcript FROM voice_clips WHERE status='sent' AND ts BETWEEN ? AND ? AND id<>?",
+                            (clip["ts"] - trace_view.MATCH_BEFORE_S - trace_view.MATCH_AFTER_S, end + trace_view.MATCH_AFTER_S, clip["id"])).fetchall()
+        return [{"id": row[0], "ts": row[1]} for row in rows if trace_view.norm(row[2]) == wanted]
+    except Exception as exc:
+        LOG.warning("clip_feed_siblings_failed clip=%s class=%s", clip["id"], type(exc).__name__)
+        return []
+
+
+def calls_of_clip(clip: dict, siblings: list[dict], traces: list[dict]) -> list[dict]:
+    """`traces` (already the ones with this clip's phrase) that no identical-phrase sibling owns: a call belongs to the latest clip of that phrase
+    that was archived before it started, else to the earliest one (clips are archived before their call runs)."""
+    def owner(trace: dict) -> str:
+        candidates = [{"id": clip["id"], "ts": clip["ts"]}, *siblings]
+        before = [c for c in candidates if c["ts"] <= trace["ts"]]
+        return (max(before, key=lambda c: c["ts"]) if before else min(candidates, key=lambda c: c["ts"]))["id"]
+    return [t for t in traces if owner(t) == clip["id"]]
+
+
 def processing_lines(conn: sqlite3.Connection, clip: dict, end: float, dialog: dict | None = None,
                      evidence: dict | None = None) -> list[tuple[int, str]]:
     """How the adapter processed the clip, as ranked caption lines, then the stored second opinion when no trace carries the alternatives.
     Diagnostics must never keep a clip from the owner: a failure shows as a line."""
     try:
         traces = dialogstore.traces_between(conn, clip["ts"] - trace_view.MATCH_BEFORE_S, end + trace_view.MATCH_AFTER_S)
-        mine = trace_view.traces_of_clip(clip, traces, end)
+        mine = calls_of_clip(clip, sibling_clips(conn, clip, end), trace_view.traces_of_clip(clip, traces, end))
         lines = trace_caption_lines(clip, mine, dialog, end) + evidence_caption_lines(evidence, mine)
         if clip["status"] == "sent" and (clip.get("transcript") or "").strip():
             # What ha-cli verified for the phrase (the quasar layer's own Home Assistant calls are not in the adapter's trace; the
-            # adapter's calls are, by journal id) and how Home Assistant was doing meanwhile.
+            # adapter's calls are, by journal id) and how Home Assistant was doing meanwhile. A window a next phrase closed ends there:
+            # what ha-cli journals after it is that phrase's own action.
             known = {call["aid"] for trace in mine for call in trace.get("calls") or [] if call.get("aid")}
-            lines += ha_action_log.window_lines(clip["ts"] - trace_view.MATCH_BEFORE_S, end + trace_view.MATCH_AFTER_S, known)
+            closed = end - clip["ts"] < trace_view.EVIDENCE_OPEN_S
+            lines += ha_action_log.window_lines(clip["ts"] - trace_view.MATCH_BEFORE_S, end if closed else end + trace_view.MATCH_AFTER_S, known)
         return lines
     except Exception as exc:
         LOG.warning("clip_feed_diag_failed clip=%s class=%s", clip["id"], type(exc).__name__)

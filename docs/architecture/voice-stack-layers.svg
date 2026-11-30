@@ -20,8 +20,8 @@
 <path d="M 1008,254 L 1008,580 L 334,580 L 334,744" fill="none" stroke="#37474f" stroke-width="2.2" marker-start="url(#arr)" marker-end="url(#arr)" stroke-linejoin="round"/>
 <path d="M 280.0,866 L 280.0,896" fill="none" stroke="#37474f" stroke-width="2.2" marker-start="url(#arr)" marker-end="url(#arr)" stroke-linejoin="round"/>
 <path d="M 280.0,1030 L 280.0,1000" fill="none" stroke="#37474f" stroke-width="2.2" stroke-dasharray="9 6" marker-end="url(#arr)" stroke-linejoin="round"/>
-<path d="M 1425,272 L 1425,602 L 570.5,602 L 570.5,1290" fill="none" stroke="#37474f" stroke-width="2.2" marker-end="url(#arr)" stroke-linejoin="round"/>
-<path d="M 1559.5,272 L 1559.5,624 L 844,624 L 844,744" fill="none" stroke="#37474f" stroke-width="2.2" stroke-dasharray="9 6" marker-end="url(#arr)" stroke-linejoin="round"/>
+<path d="M 1425,308 L 1425,602 L 570.5,602 L 570.5,1290" fill="none" stroke="#37474f" stroke-width="2.2" marker-end="url(#arr)" stroke-linejoin="round"/>
+<path d="M 1559.5,308 L 1559.5,624 L 844,624 L 844,744" fill="none" stroke="#37474f" stroke-width="2.2" stroke-dasharray="9 6" marker-end="url(#arr)" stroke-linejoin="round"/>
 <path d="M 1966.5,272 L 1966.5,646 L 954,646 L 954,744" fill="none" stroke="#37474f" stroke-width="2.2" marker-end="url(#arr)" stroke-linejoin="round"/>
 <path d="M 2091,272 L 2091,580 L 1870.0,580 L 1870.0,744" fill="none" stroke="#37474f" stroke-width="2.2" marker-start="url(#arr)" marker-end="url(#arr)" stroke-linejoin="round"/>
 <path d="M 1870.0,830 L 1870.0,860" fill="none" stroke="#37474f" stroke-width="2.2" marker-end="url(#arr)" stroke-linejoin="round"/>
@@ -70,13 +70,15 @@
 <text x="1152.5" y="205" text-anchor="middle" font-size="14" fill="#222">:31116, directives, STT / processor / TTS</text>
 <text x="1152.5" y="223" text-anchor="middle" font-size="14" fill="#222">plug-in points. Blue :31215, green :31315</text>
 <text x="1152.5" y="245" text-anchor="middle" font-size="13" font-style="italic" fill="#3b3b3b">fork: upstream fefcd58, 12 files patched</text>
-<rect x="1365" y="132" width="389" height="140" fill="#c8e6c9" stroke="#2e7d32" stroke-width="2"/>
+<rect x="1365" y="132" width="389" height="176" fill="#c8e6c9" stroke="#2e7d32" stroke-width="2"/>
 <text x="1559.5" y="163" text-anchor="middle" font-size="17" font-weight="bold" fill="#1b1b1b">fast-intent layer (TS)</text>
 <text x="1559.5" y="187" text-anchor="middle" font-size="14" fill="#222">ha-intents, entity-index, intent-catalog,</text>
 <text x="1559.5" y="205" text-anchor="middle" font-size="14" fill="#222">music-intents: lights, climate, TV, volume,</text>
 <text x="1559.5" y="223" text-anchor="middle" font-size="14" fill="#222">media keys, «play &lt;artist&gt;»; room of the</text>
-<text x="1559.5" y="241" text-anchor="middle" font-size="14" fill="#222">speaker that heard</text>
-<text x="1559.5" y="263" text-anchor="middle" font-size="13" font-style="italic" fill="#3b3b3b">own, NOT in git (ticket #108)</text>
+<text x="1559.5" y="241" text-anchor="middle" font-size="14" fill="#222">speaker that heard; ASR repair (ASR_CORRECT,</text>
+<text x="1559.5" y="259" text-anchor="middle" font-size="14" fill="#222">on by default): adapter /asr/correct before</text>
+<text x="1559.5" y="277" text-anchor="middle" font-size="14" fill="#222">/processor</text>
+<text x="1559.5" y="299" text-anchor="middle" font-size="13" font-style="italic" fill="#3b3b3b">own; history in the aisis-quasar fork (#108)</text>
 <rect x="1772" y="132" width="389" height="140" fill="#c8e6c9" stroke="#2e7d32" stroke-width="2"/>
 <text x="1966.5" y="163" text-anchor="middle" font-size="17" font-weight="bold" fill="#1b1b1b">grammar hook + overlays</text>
 <text x="1966.5" y="187" text-anchor="middle" font-size="14" fill="#222">grammar-hook.ts asks the adapter first (250</text>
@@ -84,10 +86,10 @@
 <text x="1966.5" y="223" text-anchor="middle" font-size="14" fill="#222">weather-via-cli, volume-zero, hash-pinned</text>
 <text x="1966.5" y="241" text-anchor="middle" font-size="14" fill="#222">patches</text>
 <text x="1966.5" y="263" text-anchor="middle" font-size="13" font-style="italic" fill="#3b3b3b">own: services/yandex-station/overlays</text>
-<rect x="1077" y="298" width="270" height="86" rx="32" fill="#bbdefb" stroke="#1565c0" stroke-width="2"/>
-<text x="1212.0" y="329" text-anchor="middle" font-size="17" font-weight="bold" fill="#1b1b1b">postgres 17.6 :31119</text>
-<text x="1212.0" y="353" text-anchor="middle" font-size="14" fill="#222">stations, dialogs, settings</text>
-<text x="1212.0" y="375" text-anchor="middle" font-size="13" font-style="italic" fill="#3b3b3b">upstream + our config</text>
+<rect x="1077" y="334" width="270" height="86" rx="32" fill="#bbdefb" stroke="#1565c0" stroke-width="2"/>
+<text x="1212.0" y="365" text-anchor="middle" font-size="17" font-weight="bold" fill="#1b1b1b">postgres 17.6 :31119</text>
+<text x="1212.0" y="389" text-anchor="middle" font-size="14" fill="#222">stations, dialogs, settings</text>
+<text x="1212.0" y="411" text-anchor="middle" font-size="13" font-style="italic" fill="#3b3b3b">upstream + our config</text>
 <rect x="34" y="744" width="492" height="122" fill="#c8e6c9" stroke="#2e7d32" stroke-width="2"/>
 <text x="280.0" y="775" text-anchor="middle" font-size="17" font-weight="bold" fill="#1b1b1b">aisis-station-stt :31121 (Python)</text>
 <text x="280.0" y="799" text-anchor="middle" font-size="14" fill="#222">streaming gateway: speaks the GigaAM WebSocket protocol to</text>
