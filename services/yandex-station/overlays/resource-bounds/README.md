@@ -40,7 +40,9 @@ availability only (the process stalls, memory spikes); no command executes from 
 * `editDistance` answers «far apart» (the longer length) for a string over 64 letters instead of building a table, and uses three rolling rows
   instead of a full matrix. Differentially tested against the old full-matrix implementation on 3 000 random pairs.
 
-A refused text goes on to the brain as an unmatched phrase, exactly like any phrase the fast layer does not know. Corpus 466/466, dialogs 195/195
+**Follow-up (#233, fork branch `overlay-bounds-233`, `src/backend/check_bounds_refusal.mts`):** this overlay's `normalize` alone returns `''` for a refused text, which the fast-intent layer cannot tell from «nothing matched»: the raw text then reached the grammar adapter, the ASR corrector, the shadow classifier and the brain, and a credential-bearing phrase for a secret setting («смени ключ <65 symbols>») was no longer answered locally by `noVoiceTemplate`. The fork now exports `normalizeBounded` (`null` = refused) and `matchFastIntentCore` answers a refused text at once with «Слишком длинная фраза, я её не разбираю.» (before the Home Assistant check, kept out of the turn memory): no request to the adapter, corrector, shadow classifier or brain. The end-to-end check (a recording stub adapter, `ИТОГ 28/28`; 6/28 on the image without the change, where the secret reached the adapter) runs in the fork's CI. The change lives in the fork (`fuzzy-ru.ts`, `ha-intents.ts`), not in this overlay: it reaches the image with the next fork tag and the `quasar-source.lock` advance. Still open: item (2) of the ticket, the stitcher's end padding (see «NOT covered» below).
+
+Before that change a refused text went on to the brain as an unmatched phrase, exactly like any phrase the fast layer does not know. Corpus 466/466, dialogs 195/195
 with the change. The check also pins the hostile cases that the first design got wrong (cut-off behind filler words, a 65-digit numeral,
 a command in the 17th sentence): none of them executes.
 
