@@ -298,6 +298,22 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   `bluegreen/deploy.sh deploy --image "$VERIFIED_IMAGE_ID" --corpus-receipt "$CORPUS_RECEIPT"`.
   The deploy never touches the active color until stage + idle-color checks pass.
   `deploy.sh rollback` flips back. `bgctl.py status` shows the current colors.
+- **Automatic deployment** (nobody runs a rollout by hand; `bluegreen/auto_cd.sh`, tests `bluegreen/test_auto_cd.py`):
+  - `aisis-auto-cd.timer` (every 5 minutes, first 3 minutes after boot) runs `auto_cd.sh sync` from the primary checkout (always `main`, so a rolled-back `deploy-main` never removes the job itself): fetch `origin/main`; once **CI of that commit is green**, fast-forward the
+    deploy checkout `~/xp/aisis/.worktrees/deploy-main` (under `maintenance.lock`; an operator `maintenance` marker defers everything), run `scripts/install-systemd-units.sh --no-start` when unit files changed (the `aisis-auto-*` timers are then enabled and started),
+    install `~/.config/aisis/fast-act.env`, and restart **only** the services whose files changed: `bluegreen/cd_plan.py` maps the changed paths to
+    `adapter`, `stt`, `pm`, `lan-proxy`, `dashboard`, `clipfeed`, `failover` by the import closure of each entry file (a data file in `code/` restarts the dictionary readers: adapter, stt, dashboard, clipfeed; a changed unit file or drop-in restarts its service; tests, docs,
+    overlays and benchmarks restart nothing), each through `deploy.sh unit NAME` (a checked restart with the unit's health URL; `failover|clipfeed|dashboard|lan-proxy` must stay `active` 8 s). A planned service that is not running on the host (an operator pause, a bridge whose browser is gone) is logged and skipped, never started and never a reason to fail the others. The restarts are silent:
+    no speaker output, no quasar and no Home Assistant restart. A unit that does not come up puts the checkout back, restarts the touched units on the old code,
+    moves the checkout back to the last deployed commit, (`ha-cli`, `embed`, `wyoming-whisper` and the timers run from the primary checkout and are not restarted by the job: `deploy.sh unit ha-cli`, `systemctl --user restart aisis-station-embed`) records the commit in `bluegreen-state/auto-cd/failed-sha` (not retried until `main` moves) and exits 1 (journal: `journalctl --user -u aisis-auto-cd`).
+    Green `main` is also fast-forwarded into the primary checkout (`~/xp/aisis`, only while it is on `main` with no local commits; uncommitted edits that block it are saved as the newest git stash). Dependency bumps (a new pinned package) are not installed by the job: the health check fails, the commit is rolled back and reported, and the environment is updated by hand once (UB-324).
+    `auto_cd.sh sync --dry-run` prints the plan and changes nothing. Home Assistant is not touched by any of this (its restarts are a separate rule: free 01:00-06:00, by request by day).
+  - **Quasar image** (`aisis-auto-quasar.timer`, 01:10 and 03:10 local, `auto_cd.sh image`): reads `~/.local/share/aisis/release-quasar-ci/pending.env`
+    (`IMAGE=sha256:…`, `RECEIPT=/path/corpus-receipt.json`), and **only between 01:00 and 05:30 local** runs, from a clean detached checkout of the receipt's
+    `actions.aisis_commit` (the verifier binds the receipt to that tree), `deploy.sh deploy --image … --corpus-receipt …` (the verifier re-checks GitHub's run).
+    `deploy.sh` is the rollback: it flips back on a failed switch smoke or a speaker that does not reconnect in 90 s and never touches the active color before stage and idle-color checks pass. After a success the job runs `scripts/aisis_secrets.py activate` when present. One attempt per image per night; a deployed image leaves `auto-cd/quasar-done-<id>`. Producing the image and the receipt is still the
+    corpus protocol's CI job ([corpus-runner](corpus-runner/README.md)): to roll out a new quasar image, write the two lines into `pending.env`; nothing rebuilds it automatically.
+  - First install on a host (the deploy checkout stays where the running services left it, so the first run restarts what changed since): `git -C ~/xp/aisis pull --ff-only`, then `bash ~/xp/aisis/services/yandex-station/bluegreen/auto_cd.sh sync` (fast-forwards `deploy-main`, installs the units and the timers, restarts the changed services). After that the timers maintain it. The fast-tier switch (`fast-act.env`) is applied before the network and CI checks, so the rollback flag works whatever else is stuck; deleting `fast-act.settings` (a revert) switches the tier back to `shadow`.
 - **Failover**: `aisis-failover.service` runs `bluegreen/failover.py --env prod`,
   probing adapter/stt/pm/ha-cli/kit/lan-proxy/embed units and the postgres,
   tls-voice, dns-relay containers. A `maintenance` file in
@@ -927,7 +943,16 @@ gave up). For `garbled` and `command` read the rows of that `kind` that the brai
 would have been wrong (a clarifier-cooldown suppression is not marked and counts as one). Rows written before `acted`/`mode`/`gated` existed get
 them added as NULL: the query above keeps them (they were never gated, but may include follow-ups). Directory `0700` and file `0600` are applied
 to an existing directory and file too, once per process.
-Rollback: `AISIS_FAST_TIER=off`, restart `aisis-station-adapter`.
+**Decision (2026-11-30, the agent's call on the owner's inputs): the tier acts for `garbled` and `command`, not `banter`.** `fast-act.settings`
+(committed beside this README) sets `AISIS_FAST_TIER=on`, `AISIS_FAST_ACT=garbled,command`; the CD job installs it as
+`~/.config/aisis/fast-act.env`, which the drop-in `zz-fast-act.conf` loads after `fast-tier.env` (the key stays there). `AISIS_ASR_CORRECT_PROVIDER` is
+untouched (Claude). Review findings UB-296 before the switch: the shadow directory mode, the failed-chmod row, the connect timeout that rested the key and the
+no-class test are already in the code and covered by tests (`test_fast_tier`, `test_adapter_fast`); the one open one, `has_fact_word` vetoing «что-нибудь», «что-то» and a
+«чем» after a comparative («громче чем сейчас»), is fixed with a test. Latency before the switch (shadow rows, read-only, 2026-11-30 14:25): 2 rows in total,
+fast call 223 ms (command) and 307 ms (escalate), i.e. the shadow traffic is too thin for a percentile; compare after with
+`sqlite3 -readonly ~/.local/state/aisis/fast-shadow.sqlite3 "SELECT kind, acted, COUNT(*), ROUND(AVG(ms)), MAX(ms) FROM fast_shadow GROUP BY kind, acted"`
+(`acted = 1` rows are the turns that skipped the ~1.7 s brain wait). **Rollback switch:** `touch ~/.config/aisis/fast-act.off`: within 5 minutes the CD job writes
+`AISIS_FAST_TIER=off`, empty `AISIS_FAST_ACT` and restarts the adapter (silent; a restart deferred by a running deploy is retried every tick); `rm` the file to act again. To change the classes, edit `fast-act.settings` in a PR. Known cost of acting mode (accepted): a first, non-gated turn of at most 10 words waits for the model's decision (~0.25 s p50, 0.8 s cap) before the brain call starts, where `shadow` ran them in parallel; compare per-kind latency with the query above after a few days and fall back to `fast-act.off` if escalated turns got slower than the saving on `acted` rows.
 
 Separately of the tier, `/v1/audio/speech` keeps the last 64 encoded lines of at most 200 characters in memory, so a repeated fixed reply
 skips the synthesis (the first synthesis of a line is unchanged).

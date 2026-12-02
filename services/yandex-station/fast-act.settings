@@ -1,0 +1,5 @@
+# The fast tier acts for turns the model calls garbled or command (never banter): owner/agent decision of 2026-11-30, README «Fast tier».
+# Not a secret; auto_cd.sh installs it as ~/.config/aisis/fast-act.env, loaded last by zz-fast-act.conf (it wins over fast-tier.env).
+# Rollback: `touch ~/.config/aisis/fast-act.off` (the next 5-minute tick writes shadow mode and restarts the adapter), or revert this file.
+AISIS_FAST_TIER=on
+AISIS_FAST_ACT=garbled,command

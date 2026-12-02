@@ -1,0 +1,11 @@
+[Unit]
+Description=AISIS continuous deployment: fast-forward the deploy checkout to green main and restart only the services whose files changed
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Nice=10
+TimeoutStartSec=20min
+ExecStart=/bin/bash %h/xp/aisis/services/yandex-station/bluegreen/auto_cd.sh sync
+StandardOutput=journal
+StandardError=journal
