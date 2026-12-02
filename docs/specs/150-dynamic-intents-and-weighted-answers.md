@@ -254,6 +254,15 @@ The FSM (`IntentRouter._correct`) calls it once per utterance after the dialog's
 
 Mode: `AISIS_INFORM=off|shadow|on`, default `off`; `shadow` computes and traces, speaks and opens nothing. It runs only while `AISIS_CORRECTION` is `shadow` or `on` (the evidence is the engine's). Shadow first for everything that changes an existing question: the `answer` regime replaces a spoken question, the `confirm` regime adds one.
 
+**As implemented (#277, #276, #278).** `weighing.py` is the module of §6.5; `IntentRouter._weigh` calls it between the dialog's reply handling and `consult`.
+Choices the text above leaves open: a text that no grammar rule reads (and that is not the primary) is noise: it is listed in the variants and never competes
+for the top, so the unreadable remainder of the mass cannot hide a doubtful act; the primary counts with its listed posterior (0 when the second opinion did
+not list it); a risky act with weight `>= cue_floor` makes the whole utterance risky (`high` 1.0 in the trace); an `answer` whose top is the primary's own
+action is left to the normal route (it answers the same). In `on` only `answer` and `confirm` act; `ask` and `relisten` are left to `Correction.consult`, which
+is their author. The `confirm` question is `clarify.ask_form` of the heard phrase («Включить кондиционер?»), opened by `Correction.confirm_heard`; shadow traces it as
+`trace.weights.question` and consumes nothing (the engine's retry chain is untouched). `AISIS_INFORM=on` speaks only with `AISIS_CORRECTION=on`. The debug lines
+are `trace_view.weights_lines`; when they are shown, the engine's own `варианты` line is not repeated.
+
 ### 6.6 Debug presentation
 
 Rule: **the variants with their weights are shown whenever the weights were consulted (any verdict was computed from an `NBest`), or the top weight is below `HIGH`.** Compact, neutral, in the style of the key line:

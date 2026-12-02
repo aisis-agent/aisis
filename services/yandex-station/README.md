@@ -844,6 +844,18 @@ Three grammar intents answer from live data instead of a fixed line or the langu
 - **a bare «кондиционер на втором этаже»** (`home.climate_bare`) is the same answer, in shadow: traced with `declined: … AISIS_STATUS_BARE`, nothing is said, the
   quasar layer's question «Включить или выключить кондиционер наверху?» stands. `AISIS_STATUS_BARE=on` (adapter environment, restart) switches it on.
 
+**The weighing layer (`AISIS_INFORM=off|shadow|on`, default off; `code/weighing.py`, spec 150 §6, #277/#276/#278).** Needs the engine's evidence
+(`AISIS_CORRECTION=shadow|on`). After the repair dialog's own reply handling and before `consult` the router pools the readings of the stored
+alternatives by action and picks the top one with the engine's thresholds (`HIGH = max(primary_weak, 1 - ask_floor) = 0.70`; a risky act, outside
+`correction.SAFE_EXECUTORS`, switches the utterance to the any-doubt thresholds). `shadow` writes `trace.weights` ({regime, reason, high, variants,
+mode}, plus the `question` a self-confirmation would have asked) and speaks, opens and runs nothing; with `off` nothing changes, the engine's questions
+are byte for byte the old ones. `on` (only with `AISIS_CORRECTION=on`): the regime `answer` speaks the read-only reading (status, clock, weather,
+timers' remaining) without a question and without naming an actor; `confirm` asks «Включить кондиционер?» for a doubtful act with no rival reading, as a
+`repair.confirm` dialog whose only alternative is the heard phrase: a spoken «да» runs it through the normal route, «нет» says what was heard and asks what
+to do (never a bare repeat), nothing runs without the yes; `ask` and `relisten` stay with the engine's `consult`. The clip post and the session page show
+`🎚 варианты: … %` and `🎚 решение: …` when the weights were consulted or the top weight is below 70% (`trace_view.weights_lines`); a percentage is never spoken.
+Restart: the adapter. Tests: `test_weighing.py`, `test_weighing_router.py`, `test_weights_view.py`.
+
 Wording is impersonal: no sentence names who switches or does anything. Phrase fixture: `code/intent_grammar/grammar/info-ru.jsonl`. Tests:
 `test_capabilities`, `test_home_status`, `test_ha_status`, `test_info_intents` (CI). Restart: the adapter (it loads the compiled bundle at start); no quasar deploy.
 

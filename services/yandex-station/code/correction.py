@@ -300,7 +300,7 @@ class Correction:
         """Some reading's action is outside SAFE_EXECUTORS."""
         return any(not executors_of(self.classify(t)) <= SAFE_EXECUTORS for t in texts)
 
-    def _vetoed(self, text: str, nbest: Any | None) -> bool:
+    def vetoed(self, text: str, nbest: Any | None) -> bool:
         """The grammar reads the text, or any listed hypothesis, as an emergency or as speech to drop."""
         return self._protected(text) or (nbest is not None and any(self._protected(h.text) for h in nbest.hypotheses))
 
@@ -376,7 +376,7 @@ class Correction:
         cues, candidate = self._cues(text, noop)
         if nbest is None and not cues:
             return None
-        veto = self._vetoed(text, nbest)
+        veto = self.vetoed(text, nbest)
         policy, risky = self._policy(text, nbest)
         evidence = self.core.Evidence(primary=text, nbest=nbest, action_of=lambda t: action_key(self.classify(t)), cues=cues, vetoed=veto,
                                       confusables=self.confusables)
@@ -403,9 +403,9 @@ class Correction:
             origin["shadow"] = True
         return origin
 
-    def _open(self, station: str, text: str, dialog: Dialog, origin: dict[str, Any], chain_until: float, now: float) -> Offer:
+    def _open(self, station: str, text: str, dialog: Dialog, origin: dict[str, Any], chain_until: float, now: float, *, shadow: bool = False) -> Offer:
         """Say the question (shadow: only trace it) and open its dialog; a second doubt right after a repeat request is a polite end."""
-        if self.mode == "shadow":
+        if shadow or self.mode == "shadow":
             utterance_trace.note(correction={**origin, "dialog": {"state": dialog.state, "ask": dialog.question, "answer": None,
                                                                     "outcome": None, "retries": 0}})
             return Offer(dialog.question, True, shadow=True)
@@ -456,6 +456,27 @@ class Correction:
                 state = state_word(subject, noop["desired"] == "on")
                 return f"{subject[0].upper()}{subject[1:]} уже {state}. Вы хотели {shown(label) if label else shown(alt)}?"
         return f"Мне послышалось «{shown(heard)}». Вы имели в виду «{shown(alt)}»?"
+
+    def confirm_heard(self, station: str, text: str, question: str, *, now: float, via_quasar: bool, risky: bool, reason: str,
+                      shadow: bool = False) -> Offer | None:
+        """The self-confirmation of a doubtful action (#276): the heard reading is the dialog's only alternative («Включить кондиционер?»).
+        A spoken «да» runs `text` through the normal route (`accept`), a «нет» asks what to do instead (`describe`, never a bare repeat);
+        nothing runs from here. None: no question (a phrase the dialog may never touch, or one just answered or refused).
+        `shadow`: the question is only traced. The evidence of the question is the stored second opinion, as for `consult`."""
+        chain_until = self.chains.get(station, 0.0) if shadow else self.chains.pop(station, 0.0)   # a shadow question must not use up the real one's retry
+        if self.quiet.get((station, self._canon(text)), 0.0) > now:
+            return None
+        nbest, payload = self.stored(station, text, now)
+        if self.vetoed(text, nbest):
+            return None
+        origin = {"trigger": "self-confirm", "reason": reason, "decision": "ask", "heard": text,
+                  "nbest": trace_nbest(nbest) if nbest is not None else [], "nbest_ms": (payload or {}).get("ms"), "cue": []}
+        if shadow or self.mode == "shadow":
+            origin["shadow"] = True
+        heard = Reading(shown(text), None, (shown(text),))
+        dialog = Dialog(station=station, state=CONFIRM, question=question, heard=text, readings=(heard,), heard_says=(), asked_at=now,
+                        opened_at=now, risky=risky, origin=origin, canon=self._canon(text), via_quasar=via_quasar)
+        return self._open(station, text, dialog, origin, chain_until, now, shadow=shadow)
 
     def ask(self, station: str, heard: str, options: "Sequence[Option]", question: str, *, now: float, via_quasar: bool) -> Offer | None:
         """Open a dialog over the options the clarifier found for a phrase nobody read (#307): one option is a confirm question, two a choice.

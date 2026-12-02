@@ -190,6 +190,12 @@ build the answer from live data in the adapter (`capabilities.py`, `home_status.
 «с кондеем») is the lexicon set `ac_forms`; `ac_words` stays as it is, the quasar overlay `ac-defer-to-adapter` pins it. `home.climate_bare` is declined by the router
 until `AISIS_STATUS_BARE=on`. The phrase fixture `grammar/info-ru.jsonl` is read by `test_info_intents.py`; it is not part of the private corpus.
 
+**The weighing layer (`AISIS_INFORM=off|shadow|on`, default off; `weighing.py`).** The same grammar reads every stored alternative of an utterance
+(`IntentRouter.classify` with the catch-alls off) into a reading keyed by `correction.action_key`; readings with one key are pooled. Text no rule reads
+is noise: it shows in the debug variants but never becomes the top. The top reading's kind comes from its executor: read-only ones (`INFORM_EXECUTORS`)
+are `inform`, the rest `act` (risky when outside `correction.SAFE_EXECUTORS`). A grammar change that moves an intent between read-only and acting must
+move it in `weighing.INFORM_EXECUTORS` too.
+
 ## Back-test
 
 Corpus directory: `$AISIS_INTENT_CORPUS_DIR`, else `~/.local/share/aisis/corpus/` (private, never in git). Files:
