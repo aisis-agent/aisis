@@ -22,6 +22,7 @@ from collections import defaultdict
 from typing import Any
 from aiohttp import ClientError, ClientSession, ClientTimeout, TCPConnector, WSMsgType, web
 
+import announcement_cache
 import asr_correct
 import dialog_context
 import dialogstore
@@ -554,6 +555,11 @@ class Adapter:
             LOG.warning("yandex_tts_failed status=transport")
             raise web.HTTPBadGateway(text="Yandex synthesis unreachable") from None
 
+    async def announcement_status(self, request):
+        self.authorize(request)
+        result = await asyncio.to_thread(announcement_cache.status)
+        return web.json_response(result)
+
     async def speech(self, request):
         self.authorize(request)
         body = await request.json()
@@ -564,6 +570,13 @@ class Adapter:
             raise web.HTTPBadRequest(text="only Брачо is configured")
         if body.get("response_format", "opus") != "opus":
             raise web.HTTPBadRequest(text="only opus is supported")
+        if announcement_cache.is_marker(text):
+            try:
+                ogg = await asyncio.to_thread(announcement_cache.read_clip, text)
+            except announcement_cache.CacheNotReady:
+                raise web.HTTPServiceUnavailable(text="Remote announcement cache unavailable") from None
+            return web.Response(body=ogg, content_type="audio/ogg")
+
         # Quasar always names Брачо; the real voice is the dashboard setting, read per request.
         # X-AISIS-Voice is an explicit pin (filler generation): no silent fallback for a pin.
         pinned = request.headers.get("X-AISIS-Voice")
@@ -745,6 +758,7 @@ class Adapter:
         app.router.add_get("/healthz", self.health)
         app.router.add_get("/processor", self.processor)
         app.router.add_post("/v1/audio/speech", self.speech)
+        app.router.add_get("/v1/remote-announcements/status", self.announcement_status)
         app.router.add_post("/laya", self.laya)
         app.router.add_post("/asr/correct", self.asr_correct)
         app.router.add_post("/music/play", self.music_play)
