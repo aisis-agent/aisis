@@ -1,3 +1,5 @@
-# Local credential files: keys live in the OS keychain or in an uncommitted .env, never in git.
-.env
-.env.*
+# Private native RunPod execution scope; never publish this local filter.
+*
+!/manifest.json
+!/offloaded_corpus.py
+!/payload.tar.gz
