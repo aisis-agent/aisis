@@ -1,0 +1,162 @@
+{
+  "kind": "archival-snapshots-not-shipped-or-merged",
+  "project": "aisis",
+  "batch": "002",
+  "sources": [
+    {
+      "id": "1a19a0c2122c",
+      "original_path": "/run/media/ultra/backups/home-ultra/work/aisis-tv-apps-20261113/seed/.worktrees/pr80-integration-20261114/.worktrees/pr80-export2-2230",
+      "head": null,
+      "files": 120,
+      "manifest": "sources/1a19a0c2122c/manifest.json"
+    },
+    {
+      "id": "1c69e2593a78",
+      "original_path": "/run/media/ultra/backups/home-ultra/work/aisis-remote-announcements-20261115/source/.worktrees/UB-198-cached-announcements",
+      "head": null,
+      "files": 133,
+      "manifest": "sources/1c69e2593a78/manifest.json"
+    },
+    {
+      "id": "2c3ccaa481a3",
+      "original_path": "/run/media/ultra/backups/home-ultra/work/aisis-tv-apps-20261113/seed/.worktrees/pr80-export4-20261115",
+      "head": null,
+      "files": 120,
+      "manifest": "sources/2c3ccaa481a3/manifest.json"
+    },
+    {
+      "id": "2d41e799f29f",
+      "original_path": "/run/media/ultra/backups/home-ultra/work/aisis-tv-apps-20261113/seed/.worktrees/pr80-integrated-review-2230-20261114",
+      "head": null,
+      "files": 120,
+      "manifest": "sources/2d41e799f29f/manifest.json"
+    },
+    {
+      "id": "3d543473cdfa",
+      "original_path": "/run/media/ultra/backups/home-ultra/work/aisis-corpus-handoff-20261118/repo/.worktrees/offloaded-corpus-final-review-20261118",
+      "head": null,
+      "files": 226,
+      "manifest": "sources/3d543473cdfa/manifest.json"
+    },
+    {
+      "id": "4ed5483ffc5d",
+      "original_path": "/run/media/ultra/backups/home-ultra/work/aisis-tv-apps-20261113/seed/.worktrees/pr80-bundle4-0227",
+      "head": null,
+      "files": 120,
+      "manifest": "sources/4ed5483ffc5d/manifest.json"
+    },
+    {
+      "id": "6e0c4e15cf60",
+      "original_path": "/run/media/ultra/backups/home-ultra/work/aisis-remote-announcements-20261115/source/.worktrees/UB-198-remote-announcements",
+      "head": null,
+      "files": 126,
+      "manifest": "sources/6e0c4e15cf60/manifest.json"
+    },
+    {
+      "id": "7403b2bd861c",
+      "original_path": "/run/media/ultra/backups/home-ultra/work/aisis-corpus-handoff-20261118/repo/.worktrees/offloaded-corpus-doc-review-20261119",
+      "head": null,
+      "files": 228,
+      "manifest": "sources/7403b2bd861c/manifest.json"
+    },
+    {
+      "id": "810c4adeb231",
+      "original_path": "/run/media/ultra/backups/home-ultra/work/aisis-tv-apps-20261113/seed/.worktrees/pr80-export5-20261115",
+      "head": null,
+      "files": 120,
+      "manifest": "sources/810c4adeb231/manifest.json"
+    },
+    {
+      "id": "817bf07e91c4",
+      "original_path": "/run/media/ultra/backups/home-ultra/work/aisis-tv-apps-20261113/seed/.worktrees/pr80-bundle5-0320",
+      "head": null,
+      "files": 120,
+      "manifest": "sources/817bf07e91c4/manifest.json"
+    },
+    {
+      "id": "987642033f9b",
+      "original_path": "/run/media/ultra/backups/home-ultra/work/aisis-tv-apps-20261113/seed/.worktrees/pr80-native-review-20261113",
+      "head": null,
+      "files": 119,
+      "manifest": "sources/987642033f9b/manifest.json"
+    },
+    {
+      "id": "9f8238f2f516",
+      "original_path": "/run/media/ultra/backups/home-ultra/work/aisis-tv-apps-20261113/seed/.worktrees/ha-pr80-memory2-fix2-2230",
+      "head": null,
+      "files": 120,
+      "manifest": "sources/9f8238f2f516/manifest.json"
+    },
+    {
+      "id": "a15e04516d42",
+      "original_path": "/run/media/ultra/backups/home-ultra/work/aisis-tv-apps-20261113/seed/.worktrees/pr80-export3-20261115",
+      "head": null,
+      "files": 120,
+      "manifest": "sources/a15e04516d42/manifest.json"
+    },
+    {
+      "id": "aaeb35feb804",
+      "original_path": "/run/media/ultra/backups/home-ultra/work/aisis-tv-apps-20261113/seed/.worktrees/ha-pr80-memory4-0227",
+      "head": null,
+      "files": 120,
+      "manifest": "sources/aaeb35feb804/manifest.json"
+    },
+    {
+      "id": "c505d9ded96a",
+      "original_path": "/run/media/ultra/backups/home-ultra/work/aisis-corpus-handoff-20261118/repo/.worktrees/offloaded-corpus-layer-review-20261119",
+      "head": null,
+      "files": 228,
+      "manifest": "sources/c505d9ded96a/manifest.json"
+    },
+    {
+      "id": "c51edb7e350e",
+      "original_path": "/run/media/ultra/backups/home-ultra/work/aisis-corpus-handoff-20261118/repo/.worktrees/aisis-ha-volume-review-20261119",
+      "head": null,
+      "files": 246,
+      "manifest": "sources/c51edb7e350e/manifest.json"
+    },
+    {
+      "id": "cbcf047dce5a",
+      "original_path": "/run/media/ultra/backups/home-ultra/work/aisis-corpus-handoff-20261118/repo/.worktrees/offloaded-corpus-handoff-20261118",
+      "head": null,
+      "files": 226,
+      "manifest": "sources/cbcf047dce5a/manifest.json"
+    },
+    {
+      "id": "d1fbe3b593be",
+      "original_path": "/run/media/ultra/backups/home-ultra/work/aisis-tv-apps-20261113/seed/.worktrees/ha-pr80-memory3-0122",
+      "head": null,
+      "files": 120,
+      "manifest": "sources/d1fbe3b593be/manifest.json"
+    },
+    {
+      "id": "f6fb6975a6fd",
+      "original_path": "/run/media/ultra/backups/home-ultra/work/aisis-tv-apps-20261113/seed/.worktrees/ha-pr80-memory5-0320",
+      "head": null,
+      "files": 120,
+      "manifest": "sources/f6fb6975a6fd/manifest.json"
+    }
+  ],
+  "required_source_refs": {
+    "refs/wip/ubuntu-backup-20261205/index/1a19a0c2122c": "604e721d91e0fda0b64a5900c6e4d40396546460",
+    "refs/wip/ubuntu-backup-20261205/index/1c69e2593a78": "7da3e2a5f361d3e47794f17b316719aa8b5fb2d6",
+    "refs/wip/ubuntu-backup-20261205/index/2c3ccaa481a3": "9eb5a51a6f37d8e54a7fdc664d55e804d31de8f7",
+    "refs/wip/ubuntu-backup-20261205/index/2d41e799f29f": "19fb3a51210a13ab8e1ef34c9bc525be6e5e359e",
+    "refs/wip/ubuntu-backup-20261205/index/3d543473cdfa": "a5f02598235b28d533a97c9d5133974ece57e822",
+    "refs/wip/ubuntu-backup-20261205/index/4ed5483ffc5d": "9eb5a51a6f37d8e54a7fdc664d55e804d31de8f7",
+    "refs/wip/ubuntu-backup-20261205/index/6e0c4e15cf60": "07310551b60b16acdfb7c6ecefbde436183ea157",
+    "refs/wip/ubuntu-backup-20261205/index/7403b2bd861c": "ae189d82af87e0af79299167e80cd66d1657ebad",
+    "refs/wip/ubuntu-backup-20261205/index/810c4adeb231": "2c2cbdd61940502fb8ac74b0d8d53a20e46da609",
+    "refs/wip/ubuntu-backup-20261205/index/817bf07e91c4": "2c2cbdd61940502fb8ac74b0d8d53a20e46da609",
+    "refs/wip/ubuntu-backup-20261205/index/987642033f9b": "b322948292a8d03fa51ed61172d13805e11abcea",
+    "refs/wip/ubuntu-backup-20261205/index/9f8238f2f516": "604e721d91e0fda0b64a5900c6e4d40396546460",
+    "refs/wip/ubuntu-backup-20261205/index/a15e04516d42": "87340070cec0cb2c4ab37b5e24f450e14a9f4425",
+    "refs/wip/ubuntu-backup-20261205/index/aaeb35feb804": "9eb5a51a6f37d8e54a7fdc664d55e804d31de8f7",
+    "refs/wip/ubuntu-backup-20261205/index/c505d9ded96a": "db0f0149503fae5c1afa7f9759cabce6de811c60",
+    "refs/wip/ubuntu-backup-20261205/index/c51edb7e350e": "98f24ebc8edecf0de3cb601cf0fcbea6871987d8",
+    "refs/wip/ubuntu-backup-20261205/index/cbcf047dce5a": "dac19500e9d39acda4fb712f7a06b0348fe4d27b",
+    "refs/wip/ubuntu-backup-20261205/index/d1fbe3b593be": "87340070cec0cb2c4ab37b5e24f450e14a9f4425",
+    "refs/wip/ubuntu-backup-20261205/index/f6fb6975a6fd": "2c2cbdd61940502fb8ac74b0d8d53a20e46da609"
+  },
+  "collection_script_sha256": "772de66c0c123bb4aa4812baea24a670a3368a1ead12c8ed0c4ea1ec25213bbe"
+}

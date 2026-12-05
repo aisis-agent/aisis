@@ -1,0 +1,14 @@
+{
+  "at": "2026-12-05T05:27:46.490918+00:00",
+  "project": "aisis",
+  "canonical_project": "https://github.com/alex-mextner/aisis",
+  "repository": "alex-mextner/archive-aisis-worktrees",
+  "clone_url": "https://github.com/alex-mextner/archive-aisis-worktrees.git",
+  "html_url": "https://github.com/alex-mextner/archive-aisis-worktrees",
+  "private": true,
+  "owner_id": 111590326,
+  "created_this_run": true,
+  "existing_project_private": false,
+  "actions_enabled": false,
+  "ci_policy": "Actions disabled and read back before source/history push; no collaborators added."
+}
