@@ -1,12 +1,19 @@
 """Tests for aisis_main_sync.py: throwaway origin + clone; the rig checkpoint is replaced by a counting command."""
+import contextlib
+import importlib.util
+import io
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parent / "aisis_main_sync.py"
+_spec = importlib.util.spec_from_file_location("aisis_main_sync", SCRIPT)
+main_sync = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(main_sync)
 # The machine's global git hooks (review gate, pre-push) must not fire inside the throwaway repositories.
 HOOKLESS = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": "/dev/null"}
 
@@ -29,7 +36,8 @@ class MainSyncTest(unittest.TestCase):
         self.push("b.txt", "b\n")
         subprocess.run(["git", "clone", "-q", str(self.origin), str(self.repo)], check=True, capture_output=True, env={**os.environ, **HOOKLESS})
         self.checkpoints = root / "checkpoints"
-        self.env = {**os.environ, **HOOKLESS, "AISIS_SYNC_CHECKPOINT": f"touch {self.checkpoints}"}
+        # Loopback URLs must fail locally, never through an inherited proxy.
+        self.env = {**os.environ, **HOOKLESS, "AISIS_SYNC_CHECKPOINT": f"touch {self.checkpoints}", "NO_PROXY": "*", "no_proxy": "*"}
 
     def push(self, name, text):
         (self.pusher / name).write_text(text)
@@ -173,6 +181,74 @@ class MainSyncTest(unittest.TestCase):
         (self.repo / ".git" / "MERGE_HEAD").write_text(git(self.repo, "rev-parse", "HEAD"))
         self.assertEqual(self.run_sync().returncode, 0)
         self.assertFalse((self.repo / "c.txt").exists())
+
+    def failing_marker(self):
+        return self.repo / ".git" / "aisis-main-sync-fetch-failing-since"
+
+    def fetch_in_process(self, clock):
+        """fetch_origin with a controlled failure clock; returns its result and what it printed."""
+        printed = io.StringIO()
+        with mock.patch.object(main_sync, "failure_clock", return_value=clock), mock.patch.dict(os.environ, NO_PROXY="*", no_proxy="*"), \
+                contextlib.redirect_stdout(printed):
+            return main_sync.fetch_origin(self.repo), printed.getvalue()
+
+    def test_unreachable_origin_skips_the_tick_and_success_clears_the_failing_mark(self):
+        url = git(self.repo, "remote", "get-url", "origin").strip()
+        self.push("c.txt", "c\n")
+        git(self.repo, "fetch", "-q", "origin", "main")
+        before = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "remote", "set-url", "origin", "http://127.0.0.1:1/aisis.git")
+        done = self.run_sync()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("skipped, the next tick retries: git fetch --quiet origin main failed", done.stdout)
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), before)
+        self.assertFalse((self.repo / "c.txt").exists())
+        self.assertTrue(self.failing_marker().exists())
+        git(self.repo, "remote", "set-url", "origin", url)
+        self.push("d.txt", "d\n")
+        self.assertEqual(self.run_sync().returncode, 0)
+        self.assertEqual((self.repo / "d.txt").read_text(), "d\n")
+        self.assertFalse(self.failing_marker().exists())
+
+    def test_fetch_deadline_counts_as_a_failed_fetch(self):
+        real_run = subprocess.run
+
+        def run(cmd, *args, **kwargs):
+            if "fetch" in cmd:
+                raise subprocess.TimeoutExpired(cmd, 120)
+            return real_run(cmd, *args, **kwargs)
+
+        with mock.patch.object(main_sync.subprocess, "run", side_effect=run):
+            skipped, printed = self.fetch_in_process(("boot", 5000.0))
+        self.assertFalse(skipped)
+        self.assertIn("timed out", printed)
+        self.assertEqual(self.failing_marker().read_text(), "boot 5000.000\n")
+
+    def test_failures_longer_than_the_grace_period_fail_until_a_fetch_succeeds(self):
+        # A missing repository is not a network failure, and it gets the same grace: the wording cannot be trusted to tell.
+        git(self.repo, "remote", "set-url", "origin", str(self.origin.parent / "missing.git"))
+        self.failing_marker().write_text("boot 100\n")
+        skipped, printed = self.fetch_in_process(("boot", 100 + 29 * 60))
+        self.assertFalse(skipped)
+        self.assertIn("does not appear to be a git repository", printed)
+        for minutes in (31.5, 34.5):
+            with self.assertRaisesRegex(main_sync.SyncError, f"fetch failing for {int(minutes)} min: .*does not appear"):
+                self.fetch_in_process(("boot", 100 + minutes * 60))
+
+    def test_mark_from_another_boot_or_malformed_or_impossible_restarts_the_grace_period(self):
+        git(self.repo, "remote", "set-url", "origin", "http://127.0.0.1:1/aisis.git")
+        for mark in ("other-boot 100", "boot nan", "100", "boot 9999", "boot -1800"):
+            self.failing_marker().write_text(mark + "\n")
+            self.assertEqual(self.fetch_in_process(("boot", 5000.0))[0], False, mark)
+            self.assertEqual(self.failing_marker().read_text(), "boot 5000.000\n", mark)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a write-only file")
+    def test_unreadable_mark_fails_instead_of_restarting_the_grace_period(self):
+        git(self.repo, "remote", "set-url", "origin", "http://127.0.0.1:1/aisis.git")
+        self.failing_marker().write_text("boot 100\n")
+        self.failing_marker().chmod(0o200)
+        with self.assertRaises(PermissionError):
+            self.fetch_in_process(("boot", 5000.0))
 
 
 if __name__ == "__main__":

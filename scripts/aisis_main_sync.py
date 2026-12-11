@@ -10,17 +10,27 @@ does not touch and refuses (changing nothing) when an edit or an untracked/ignor
     checkpoints), then untracked files byte-identical to origin/main are dropped (they would block the merge), then the merge
   - the merge refuses -> exit 1 with git's reason (the files in the way are named); the owner or an agent resolves it,
     nothing was moved and the checkpoint holds the whole tree
+  - the fetch fails, for any reason -> print git's error and skip the tick, exit 0: the timer retries in 3 minutes, and a
+    failed unit would start a repair session for every short internet drop. Fetch failures that persist for
+    FETCH_FAILURE_GRACE_SECONDS exit 1 on every tick until a fetch succeeds. Every failure gets the same bounded grace on
+    purpose: git's wording cannot reliably tell a network failure from one that waiting cannot heal (it varies with the
+    transport, proxies, credential helpers and the server), so an authentication or configuration error is reported 30
+    minutes late instead of a short drop raising a false alarm. The grace is measured on CLOCK_BOOTTIME and restarts
+    after a reboot
 Only one run at a time (flock under .git). Environment: AISIS_SYNC_CHECKPOINT overrides the checkpoint command (it receives
 the repo path as its last argument).
 """
 import fcntl
+import math
 import os
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 GIT = "git"
+FETCH_FAILURE_GRACE_SECONDS = 30 * 60
 
 
 class SyncError(Exception):
@@ -85,8 +95,42 @@ def forward(repo: Path) -> subprocess.CompletedProcess:
     return run_git(repo, "merge", "--ff-only", "--no-overwrite-ignore", "--no-autostash", "--quiet", "origin/main", check=False)
 
 
+def failure_clock() -> tuple[str, float]:
+    """The boot and the seconds since it (CLOCK_BOOTTIME counts suspend and ignores wall-clock steps)."""
+    return Path("/proc/sys/kernel/random/boot_id").read_text().strip(), time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def fetch_origin(repo: Path) -> bool:
+    """Fetch origin/main. False: the fetch failed within the grace period, the caller skips this tick."""
+    marker = git_path(repo, "aisis-main-sync-fetch-failing-since")
+    try:
+        done = run_git(repo, "fetch", "--quiet", "origin", "main", check=False)
+    except subprocess.TimeoutExpired:
+        error = "git fetch --quiet origin main timed out"
+    else:
+        if done.returncode == 0:
+            marker.unlink(missing_ok=True)
+            return True
+        error = f"git fetch --quiet origin main failed ({done.returncode}): {done.stderr.strip()}"
+    boot, now = failure_clock()
+    try:
+        marked_boot, since = marker.read_text().split()
+        since = float(since)
+    except (FileNotFoundError, ValueError):
+        marked_boot, since = "", math.nan
+    # A missing or malformed mark, or one from another boot, starts the count now. An unreadable one fails the run (OSError).
+    if not (marked_boot == boot and math.isfinite(since) and 0 <= since <= now):
+        since = now
+        marker.write_text(f"{boot} {now:.3f}\n")
+    if now - since >= FETCH_FAILURE_GRACE_SECONDS:
+        raise SyncError(f"fetch failing for {int((now - since) // 60)} min: {error}")
+    print(f"skipped, the next tick retries: {error}")
+    return False
+
+
 def sync(repo: Path) -> int:
-    run_git(repo, "fetch", "--quiet", "origin", "main")
+    if not fetch_origin(repo):
+        return 0
     if run_git(repo, "symbolic-ref", "--short", "-q", "HEAD", check=False).stdout.strip() != "main":
         print("primary is not on main: skipped")
         return 0
