@@ -290,7 +290,9 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   `origin/main` with `merge --ff-only --no-overwrite-ignore`: it never stashes, resets or restores anything. A dirty tree is first saved
   with `rig checkpoint` (once per origin/main commit) and its untracked files that equal origin/main are dropped; local edits in files
   the update does not touch stay as they are. An edit, an untracked file or an ignored file in the way makes the job exit 1 with git's
-  reason and change nothing; a checkout on another branch, an operation in progress or local commits make it do nothing.
+  reason and change nothing; a checkout on another branch, an operation in progress or local commits make it do nothing. A failed
+  fetch skips the tick with exit 0 and logs git's error; only fetch failures that persist for 30 minutes make it exit 1. Every fetch
+  error gets this grace, also authentication or configuration errors: git's wording cannot reliably tell them from a network drop.
 - **Blue/green deploys**: prebuild one immutable candidate, export its reviewed
   source/dependency closure, execute all original cases with the maintained layer checks through native RunPod (or, with no RunPod balance, a GitHub Actions job),
   and collect the real receipt as described in [the corpus protocol](corpus-runner/README.md).
