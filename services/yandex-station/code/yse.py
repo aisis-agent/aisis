@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import re
 import socket
 import subprocess
@@ -18,7 +19,15 @@ import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-SPEAKER_HOST = "192.168.0.148"
+
+def speaker_host(host: str | None = None) -> str:
+    """The speaker's LAN address: private, so it comes from the environment unless the caller passes one."""
+    host = host or os.environ.get("AISIS_SPEAKER_ADDR", "")
+    if not host:
+        raise RuntimeError("AISIS_SPEAKER_ADDR is not set (addresses.env, see services/yandex-station/README.md)")
+    return host
+
+
 TARGET = "yandexmini_2"
 REGISTRY_URL = "https://repo.yse.wtf/v2/index.json"
 REGISTRY_TTL_S = 600
@@ -39,7 +48,7 @@ PANEL_BY_ID = {p["id"]: p for p in PANELS}
 # ---------- probes ----------
 def probe_panel(panel: dict, host: str | None = None, timeout: float = PROBE_TIMEOUT_S) -> tuple[bool, str]:
     """(reachable, status text): TCP connect, then GET / and report the HTTP status."""
-    host = host or SPEAKER_HOST
+    host = speaker_host(host)
     try:
         conn = http.client.HTTPConnection(host, panel["port"], timeout=timeout)
         try:
@@ -56,7 +65,7 @@ def probe_panel(panel: dict, host: str | None = None, timeout: float = PROBE_TIM
 
 
 def panels_state(host: str | None = None) -> list[dict]:
-    host = host or SPEAKER_HOST
+    host = speaker_host(host)
     with ThreadPoolExecutor(max_workers=len(PANELS)) as pool:
         probes = list(pool.map(lambda p: probe_panel(p, host), PANELS))
     return [{"id": p["id"], "name": p["name"], "desc": p["desc"], "port": p["port"],
@@ -207,7 +216,7 @@ def split_proxy_path(path_qs: str):
 def open_upstream(panel: dict, method: str, rest: str, body: bytes | None, content_type: str | None,
                   host: str | None = None):
     """Send the request to the panel; returns (connection, response). Caller closes the connection."""
-    host = host or SPEAKER_HOST
+    host = speaker_host(host)
     conn = http.client.HTTPConnection(host, panel["port"], timeout=PROXY_TIMEOUT_S)
     headers = {"Accept-Encoding": "identity", "Connection": "close", "Host": f"{host}:{panel['port']}"}
     if content_type:

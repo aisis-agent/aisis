@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -66,6 +67,16 @@ class Component:
     restart_cooldown_s: float | None = None  # minimum gap between two restarts of this component (None = RESTART_COOLDOWN_S)
 
 
+# The kit sync server binds this host's LAN address, which is private topology and comes from the environment
+# (addresses.env, see services/yandex-station/README.md). Without it there is no address to probe: the kit is skipped.
+_HOST_ADDR = os.environ.get("AISIS_HOST_ADDR", "")
+_KIT_COMPONENTS = (
+    # Speaker's quasar.yandex.net/.ru + scbh requests land here via tls-voice (kit.txt); sync info answers 200.
+    Component("kit", "http", f"http://{_HOST_ADDR}:18080/get_sync_info?device_id=aisis-failover-probe&platform=yandexmini_2",
+              unit="aisis-station-kit.service", every=10),
+) if _HOST_ADDR else ()
+
+
 COMPONENTS = (
     Component("adapter", "http", "http://127.0.0.1:31117/healthz", unit="aisis-station-adapter.service"),
     Component("stt", "http", "http://127.0.0.1:31121/healthz", unit="aisis-station-stt.service"),
@@ -83,9 +94,7 @@ COMPONENTS = (
     Component("tls-voice", "container", "aisis-yandex-network-tls-voice-1",
               container="aisis-yandex-network-tls-voice-1", tcp_port=443, every=3),
     Component("dns-relay", "container", "aisis-yandex-network-dns-relay-1", container="aisis-yandex-network-dns-relay-1", every=3),
-    # Speaker's quasar.yandex.net/.ru + scbh requests land here via tls-voice (kit.txt); sync info answers 200.
-    Component("kit", "http", "http://192.168.0.56:18080/get_sync_info?device_id=aisis-failover-probe&platform=yandexmini_2",
-              unit="aisis-station-kit.service", every=10),
+    *_KIT_COMPONENTS,
     Component("lan-proxy", "unit", "aisis-station-lan-proxy.service", unit="aisis-station-lan-proxy.service", every=3),
     Component("embed", "unit", "aisis-station-embed.service", unit="aisis-station-embed.service", every=3),
 )

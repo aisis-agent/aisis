@@ -38,7 +38,7 @@ from typing import Callable, Iterable, Iterator
 LOG = logging.getLogger("aisis.led")
 
 QUASAR_API = os.environ.get("AISIS_QUASAR_API", "http://127.0.0.1:31116")
-DUID = os.environ.get("AISIS_DUID", "M00ZRW3008RAJG")
+DUID = os.environ.get("AISIS_DUID", "")
 PUSH_TIMEOUT_S = 3.0
 MIN_GAP_S = 3.0          # AirPlay state flaps (pause/seek) must not retrigger the animation
 FRAME_MS = 100           # target frame period (the display is read at ~10 fps)

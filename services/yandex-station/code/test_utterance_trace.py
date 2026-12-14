@@ -137,12 +137,12 @@ class Links(unittest.TestCase):
         self.assertEqual(session_links.base_url({"AISIS_DASHBOARD_URL": "http://box.example:9000/"}), "http://box.example:9000")
 
     def test_the_magicdns_name_of_this_machine_is_the_default(self):
-        run = self.fake_tailscale(status=json.dumps({"Self": {"DNSName": "ubuntu-pc.example.test."}}))
-        self.assertEqual(session_links.base_url({}, run=run), "http://ubuntu-pc.example.test:8781")
-        self.assertEqual(session_links.base_url({"AISIS_DASHBOARD_PORT": "9999"}, run=run), "http://ubuntu-pc.example.test:9999")
+        run = self.fake_tailscale(status=json.dumps({"Self": {"DNSName": "box.example.test."}}))
+        self.assertEqual(session_links.base_url({}, run=run), "http://box.example.test:8781")
+        self.assertEqual(session_links.base_url({"AISIS_DASHBOARD_PORT": "9999"}, run=run), "http://box.example.test:9999")
 
     def test_the_tailscale_ip_when_there_is_no_dns_name_and_nothing_when_unknown(self):
-        self.assertEqual(session_links.base_url({}, run=self.fake_tailscale(status='{"Self":{}}', ip="100.1.2.3\n")), "http://100.1.2.3:8781")
+        self.assertEqual(session_links.base_url({}, run=self.fake_tailscale(status='{"Self":{}}', ip="203.0.113.7\n")), "http://203.0.113.7:8781")
         self.assertIsNone(session_links.base_url({}, run=self.fake_tailscale()))
 
         def missing(command, **kwargs):

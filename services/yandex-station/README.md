@@ -14,7 +14,7 @@ the repo**; it lives under `~/.local/share/aisis/` (plus `~/.config/aisis/`,
 ## Dependency chain
 
 ```text
-Yandex Station Mini (rooted, LAN 192.168.0.56)
+Yandex Station Mini (rooted, LAN <speaker-lan-ip>)
   └─ quasar.yandex.net/.ru + scbh → tls-voice (443, aisis-yandex network compose)
        └─ switch-prod nginx :31115/31116/31114 (project aisis-voice, bluegreen/)
             └─ active quasar color: aisis-quasar-prod-blue :31215/31216/31214
@@ -25,11 +25,29 @@ Yandex Station Mini (rooted, LAN 192.168.0.56)
                  │    ├─ embed aisis-station-embed          (e5-small ONNX memory sidecar)
                  │    └─ ha-cli :8795                      (Home Assistant proxy w/ state cache)
                  └─ stt aisis-station-stt :31121            (streaming gateway → Wyoming whisper
-                                                            tcp://100.75.131.84:10300, CUDA)
+                                                            tcp://<recognizer-host>:10300, CUDA)
 support services: aisis-station-kit :18080 (eQuasar sync server, ~/lite-kit),
-  aisis-station-lan-proxy (192.168.0.56:31116 → 127.0.0.1:31116), aisis-clipfeed
+  aisis-station-lan-proxy (<server-lan-ip>:31116 → 127.0.0.1:31116), aisis-clipfeed
   (Telegram clip feed + ASR truth), aisis-dashboard :8781, aisis-failover (watchdog)
 ```
+
+## Private addresses
+
+Addresses and device ids are private topology and never live in the repository. The units read them from
+`~/.config/aisis/addresses.env` (mode 0600, untracked; schema and placeholders in `addresses.env.example`):
+
+| Variable | Meaning | Used by |
+|----------|---------|---------|
+| `AISIS_HOST_ADDR` | LAN address of the machine that runs these units | kit sync server bind, quasar LAN proxy listen address, failover kit probe |
+| `AISIS_SPEAKER_ADDR` | LAN address of the speaker | dashboard panels, YSE, speaker clock probe, `AISIS_ADB` default (`<addr>:5555`) |
+| `AISIS_ADB` | adb target of the speaker, optional (default above) | dashboard, AirPlay music, speaker clock |
+| `AISIS_DUID` | device id of the speaker | dashboard, dialog store, LED animation |
+| `AISIS_OPENCLAW_URL` | OpenClaw gateway base URL, optional | dashboard |
+| `HA_URL`, `MA_URL` | Home Assistant and Music Assistant base URLs | dashboard (`ha-dashboard.env`), AirPlay music (`ma.env`) |
+
+There are no defaults: a missing value disables the feature that needs it and says so in the log (the kit and the
+LAN proxy refuse to start without `AISIS_HOST_ADDR`). `scripts/check-private-topology.sh` fails CI when a private
+address or a name from the owner's untracked denylist reaches the tree.
 
 ## Ports
 
