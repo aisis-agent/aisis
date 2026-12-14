@@ -50,5 +50,11 @@
       "ip": "192.0.2.44",
       "mac": "02:00:00:00:00:44"
     }
-  ]
+  ],
+  "scoped_dhcp": {
+    "interface": "eth0",
+    "gateway": "192.0.2.1",
+    "prefix_length": 24,
+    "lease_seconds": 604800
+  }
 }
