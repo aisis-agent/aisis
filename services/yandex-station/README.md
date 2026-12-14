@@ -14,7 +14,7 @@ the repo**; it lives under `~/.local/share/aisis/` (plus `~/.config/aisis/`,
 ## Dependency chain
 
 ```text
-Yandex Station Mini (rooted, LAN 192.168.0.56)
+Yandex Station Mini (rooted, LAN <speaker-lan-ip>)
   └─ quasar.yandex.net/.ru + scbh → tls-voice (443, aisis-yandex network compose)
        └─ switch-prod nginx :31115/31116/31114 (project aisis-voice, bluegreen/)
             └─ active quasar color: aisis-quasar-prod-blue :31215/31216/31214
@@ -25,9 +25,9 @@ Yandex Station Mini (rooted, LAN 192.168.0.56)
                  │    ├─ embed aisis-station-embed          (e5-small ONNX memory sidecar)
                  │    └─ ha-cli :8795                      (Home Assistant proxy w/ state cache)
                  └─ stt aisis-station-stt :31121            (streaming gateway → Wyoming whisper
-                                                            tcp://100.75.131.84:10300, CUDA)
+                                                           tcp://<recognizer-host>:10300, CUDA)
 support services: aisis-station-kit :18080 (eQuasar sync server, ~/lite-kit),
-  aisis-station-lan-proxy (192.168.0.56:31116 → 127.0.0.1:31116), aisis-clipfeed
+  aisis-station-lan-proxy (<server-lan-ip>:31116 → 127.0.0.1:31116), aisis-clipfeed
   (Telegram clip feed + ASR truth), aisis-dashboard :8781, aisis-failover (watchdog)
 ```
 
