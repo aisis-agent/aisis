@@ -21,7 +21,7 @@ import sys
 from urllib.parse import unquote
 
 HOW_INSTALL = ("установите stt-cli в окружение дашборда: pip install "
-               "'git+https://git.hyperide.ai/ultrabricks/stt-cli' (для разработки: AISIS_STT_CLI_SRC=<путь к checkout>)")
+               "'git+<URL репозитория stt-cli>' (для разработки: AISIS_STT_CLI_SRC=<путь к checkout>)")
 PERSONAL = "personal"
 FORMATS = ("json", "csv", "txt")
 EXPORT_TYPES = {"json": "application/json; charset=utf-8", "csv": "text/csv; charset=utf-8",

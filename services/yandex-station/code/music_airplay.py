@@ -32,7 +32,8 @@ LOG = logging.getLogger(__name__)
 MA_ENV_FILE = os.environ.get("AISIS_MA_ENV", os.path.expanduser("~/.config/aisis/ma.env"))
 LAST_FILE = os.environ.get(
     "AISIS_MUSIC_LAST", os.path.expanduser("~/.local/state/aisis/music_last.json"))
-ADB = os.environ.get("AISIS_ADB", "192.168.0.148:5555")
+SPEAKER_ADDR = os.environ.get("AISIS_SPEAKER_ADDR", "")
+ADB = os.environ.get("AISIS_ADB") or (f"{SPEAKER_ADDR}:5555" if SPEAKER_ADDR else "")
 SPEAKER_IP = ADB.split(":")[0]
 
 AP_BIN_DIR = "/data/yam/bin"
@@ -77,7 +78,7 @@ def _read_env_file(path: str) -> dict[str, str]:
 def _cfg() -> dict[str, str]:
     file_cfg = _read_env_file(MA_ENV_FILE)
     return {
-        "url": (os.environ.get("MA_URL") or file_cfg.get("MA_URL") or "http://192.168.0.39:8095").rstrip("/"),
+        "url": (os.environ.get("MA_URL") or file_cfg.get("MA_URL") or "").rstrip("/"),
         "token": os.environ.get("MA_TOKEN") or file_cfg.get("MA_TOKEN") or "",
         "player": os.environ.get("MA_PLAYER_ID") or file_cfg.get("MA_PLAYER_ID") or "",
     }
@@ -89,6 +90,8 @@ class MaError(Exception):
 
 def ma_call(command: str, args: dict[str, Any] | None = None, timeout: float = 20) -> Any:
     cfg = _cfg()
+    if not cfg["url"]:
+        raise MaError("MA_URL не задан")
     if not cfg["token"]:
         raise MaError("MA_TOKEN не задан")
     req = urllib.request.Request(

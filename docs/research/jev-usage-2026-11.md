@@ -29,7 +29,7 @@ Where the code is (2026-11-16): `jev.py`, `bench_jev.py`, the `adapter.py` wirin
 - **Cannot**: generate or rewrite text, extract free-form slots, call tools, remember anything between calls, see audio or earlier turns. `RouteTurn` has one field, `text` (`jev.py`; spec 140: no audio, no speaker identity).
 - **Confidence is not the probability.** `answers[].confidence` is a separate signal from `probabilities`: on a probe the answer was `choice=command, confidence=0.4` with `probabilities command 0.7 / talk 0.3` [measured now]. `jev.py` reads `confidence` and falls back to the top probability only when `confidence` is absent (`_parse_choices`, covered by a unit test); the benchmark harness of #106 thresholds the top probability. **A threshold in one document does not transfer to the other** (the `0.95` of `jev.py` is not the `0.9` row of [FastModelBench]); recalibrate on the endpoint that production calls (§4.5).
 - **Wording is part of the model.** Asked «how capable a model does this need» (`jev.py` TIER) Jev sent 16 of 71 hard utterances to `fast` raw, before any confidence gate (§3.2); asked the route question of the design («deterministic / fast / reprompt / escalate», [FastModelBench]) it sent 0 of 71. Treat the question text as code under test.
-- Latency: p50 248 ms, p95 309 ms, max 533 ms, 0.7 % over the 0.4 s budget over 562 calls [jev-bench]; p50 255 ms, p95 324 ms, max 438 ms over 149 calls [measured now]; a cold first call ~0.8 s (TLS), hence the adapter's keep-warm request every 25 s. Both runs were made on `ubuntu-pc`; whether that is the speaker host is stated differently by the two documents, so the real latency is a shadow-week measurement (§4.5).
+- Latency: p50 248 ms, p95 309 ms, max 533 ms, 0.7 % over the 0.4 s budget over 562 calls [jev-bench]; p50 255 ms, p95 324 ms, max 438 ms over 149 calls [measured now]; a cold first call ~0.8 s (TLS), hence the adapter's keep-warm request every 25 s. Both runs were made on the GPU host; whether that is the speaker host is stated differently by the two documents, so the real latency is a shadow-week measurement (§4.5).
 
 ### 2.2 What leaves the house, and what never does
 
@@ -186,7 +186,7 @@ Price: $0.042 per 1M input tokens, no output charge (gateway catalogue, [FastMod
 
 ## 5. Results: Jev vs Laya vs LLMs as task-type classifier
 
-Source: [FastModelBench] (`docs/research/fast-llm-bench-2026-11.md`, harness `scripts/bench_fast_llm.py`, 149 labelled utterances, run 2026-11-16 on `ubuntu-pc`; **single run, n = 149, differences of a few points are noise**; the Claude latencies include omp's process start and a ~22k-token prefix, so they are upper bounds). The document lands with #106; if its merged numbers differ, they win. «Wrongly fast» = an escalate-labelled utterance routed to the fast tier (of 71).
+Source: [FastModelBench] (`docs/research/fast-llm-bench-2026-11.md`, harness `scripts/bench_fast_llm.py`, 149 labelled utterances, run 2026-11-16 on the GPU host; **single run, n = 149, differences of a few points are noise**; the Claude latencies include omp's process start and a ~22k-token prefix, so they are upper bounds). The document lands with #106; if its merged numbers differ, they win. «Wrongly fast» = an escalate-labelled utterance routed to the fast tier (of 71).
 
 | Classifier | Route acc (4 routes) | 7-type acc | Wrongly fast (of 71) | Reprompt sent to fast (of 30) | p50 / p95 ms | Cost per 1000 calls |
 |---|---|---|---|---|---|---|
@@ -224,7 +224,7 @@ Status after the intent-jev work on #125 (items 1 to 3 are code and measured; 4 
 - Vercel/TypeSafe retention, logging and training terms for gateway requests; whether a zero-retention setting exists for this key.
 - The wrong-refusal and emergency-pattern statements come from replaying the `intent-jev` branch's grammar (`ru.yaml`, `refuse.emergency`, `refuse.calls`) on 2026-11-16; the grammar can change before it merges.
 - Jev's behaviour over days: availability, rate limits, price changes (the 0.4 s budget and the breaker are the protection, not a guarantee).
-- Latency from the actual speaker host; both benchmarks ran on `ubuntu-pc`.
+- Latency from the actual speaker host; both benchmarks ran on the GPU host.
 - The grammar replay of §3.2 is stateless and omits the weather/music skills; the counts of rows Jev would see are approximate.
 - The 149-row eval corpus was written for the router benchmark, not for Jev's `command` option (its labels do not say «refuse» or «answer»); the wrong-refusal judgements of §3.2 are mine.
 

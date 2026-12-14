@@ -12,7 +12,8 @@ import os
 import subprocess
 import time
 
-ADB_TARGET = os.environ.get("AISIS_ADB", "192.168.0.148:5555")
+SPEAKER_ADDR = os.environ.get("AISIS_SPEAKER_ADDR", "")
+ADB_TARGET = os.environ.get("AISIS_ADB") or (f"{SPEAKER_ADDR}:5555" if SPEAKER_ADDR else "")
 GEOSYNC_STATE = "/data/quasar/data/geosync.state"
 MAX_EPOCH_SKEW_S = 120
 
@@ -78,6 +79,8 @@ def verdict(name: str, offset: int, device_epoch: int, host_epoch: float, host_o
 
 def probe(timeout: float = 6.0) -> tuple[bool | None, str]:
     """(ok, detail) or (None, reason) when the speaker is unreachable over adb (not a clock fault)."""
+    if not ADB_TARGET:
+        return None, "AISIS_SPEAKER_ADDR (or AISIS_ADB) is not set"
     try:
         subprocess.run(["adb", "connect", ADB_TARGET], capture_output=True, timeout=timeout)
         result = subprocess.run(

@@ -25,11 +25,16 @@ VERSION = "2.0.0"
 STARTED = time.time()
 PORT = int(os.environ.get("AISIS_DASHBOARD_PORT") or 8781)
 QUASAR_API = "http://127.0.0.1:31116"
-DUID = "M00ZRW3008RAJG"
-ADB = "192.168.0.148:5555"
-HA_URL = os.environ.get("HA_URL", "http://192.168.0.39:8123")
+DUID = os.environ.get("AISIS_DUID", "")
+SPEAKER_ADDR = os.environ.get("AISIS_SPEAKER_ADDR", "")
+ADB = os.environ.get("AISIS_ADB") or (f"{SPEAKER_ADDR}:5555" if SPEAKER_ADDR else "")
+HA_URL = os.environ.get("HA_URL", "")
 HA_TOKEN = os.environ.get("HA_TOKEN", "")
-HA_ENTITY = "media_player.aisis_speaker_m00zrw3008rajg"
+HA_ENTITY = f"media_player.aisis_speaker_{DUID.lower()}"
+_UNSET = [name for name, value in (("AISIS_DUID", DUID), ("AISIS_SPEAKER_ADDR", SPEAKER_ADDR), ("HA_URL", HA_URL)) if not value]
+if _UNSET:
+    print(f"dashboard: {', '.join(_UNSET)} not set; the speaker and Home Assistant panels stay unavailable "
+          "(addresses.env, see services/yandex-station/README.md)", file=sys.stderr)
 CORPUS_DIR = os.path.expanduser("~/xp/aisis/.worktrees/claude-primary-api/backend/yandex/corpus")
 BLUEGREEN_STATE = os.environ.get("AISIS_BLUEGREEN_STATE") or os.path.expanduser(
     "~/.local/share/aisis/bluegreen-state/state.env")
@@ -785,12 +790,12 @@ def corpus_run():
     _corpus_run.update(t=time.time(), res=res)
     return res
 
-OPENCLAW_URL = "http://192.168.0.56:18789"
+OPENCLAW_URL = os.environ.get("AISIS_OPENCLAW_URL", "")
 OPENCLAW_ENV = os.path.expanduser(
     "~/xp/aisis/.worktrees/claude-primary-api/backend/openclaw/.env")
 
 def wakeword_state():
-    url = "http://192.168.0.148:8780/"
+    url = f"http://{SPEAKER_ADDR}:8780/"
     st = {"url": url, "ok": False}
     try:
         with urllib.request.urlopen(url, timeout=4) as r:

@@ -555,9 +555,9 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_home_assistant_command_carries_the_speaker_that_heard_it(self):
         ha = FakeHa()
         r = router(ha=ha)
-        await r.route("M00ZRW3008RAJG", "сделай свет красным")
-        await r.route("M10DST310HXNPK", "сделай теплее")
-        self.assertEqual(ha.stations, ["M00ZRW3008RAJG", "M10DST310HXNPK"])
+        await r.route("M0STUDIO00001", "сделай свет красным")
+        await r.route("M0BEDROOM0002", "сделай теплее")
+        self.assertEqual(ha.stations, ["M0STUDIO00001", "M0BEDROOM0002"])
 
     async def test_degrees_are_the_ac_and_never_the_volume(self):
         ha = FakeHa()

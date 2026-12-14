@@ -11,6 +11,8 @@ API за этим прокси без аутентификации: любой, 
 соединения только с адресов из ALLOWED_PEERS (адреса или CIDR через запятую: адрес Home Assistant)
 и не стартует без этой переменной. `ALLOWED_PEERS=0.0.0.0/0` возвращает прежнее открытое поведение
 осознанно. Остальные адреса получают немедленный разрыв соединения, не доходя до quasar.
+
+Адрес для прослушивания: LISTEN_HOST или AISIS_HOST_ADDR (addresses.env, см. README сервиса).
 """
 import ipaddress
 import os
@@ -20,7 +22,7 @@ import sys
 import threading
 import time
 
-LISTEN_HOST = os.environ.get("LISTEN_HOST", "192.168.0.56")
+LISTEN_HOST = os.environ.get("LISTEN_HOST") or os.environ.get("AISIS_HOST_ADDR", "")
 LISTEN_PORT = int(os.environ.get("LISTEN_PORT", "31116"))
 TARGET_HOST = os.environ.get("TARGET_HOST", "127.0.0.1")
 TARGET_PORT = int(os.environ.get("TARGET_PORT", "31116"))
@@ -107,6 +109,8 @@ class ThreadingProxyServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
 
 
 if __name__ == "__main__":
+    if not LISTEN_HOST:
+        raise SystemExit("quasar LAN proxy: set AISIS_HOST_ADDR (or LISTEN_HOST) to this machine's LAN address")
     try:
         allowed = parse_allowed_peers(os.environ.get("ALLOWED_PEERS", ""))
     except ValueError as error:

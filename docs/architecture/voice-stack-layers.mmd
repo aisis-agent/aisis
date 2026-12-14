@@ -37,7 +37,7 @@ flowchart TB
   end
   subgraph S_EXEC["7 EXECUTION: home, media, weather"]
     direction LR
-    HA(["<b>Home Assistant</b> 2026.9.3<br/>odroid, docker"])
+    HA(["<b>Home Assistant</b> 2026.9.3<br/>HA host, docker"])
     HACLI["<b>aisis-ha-cli</b> :8795<br/>state cache, offline queue"]
     MA(["<b>Music Assistant</b> 2.10.4"])
     WCLI[/"<b>weather-cli</b> own repo"/]

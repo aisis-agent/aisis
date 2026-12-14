@@ -198,11 +198,11 @@ RC = RB + rowB_h + GAP_C
 ex_x = 20
 cw = CW
 ha = N("ha", ex_x + 18, RC + 36, cw, "cfg", "Home Assistant 2026.9.3",
-       ["image home-assistant:stable on the odroid, REST :8123"], "upstream + our config")
+       ["image home-assistant:stable on the HA host, REST :8123"], "upstream + our config")
 hacli = N("hacli", ha.r + HA_GAP, RC + 36, cw, "own", "aisis-ha-cli :8795",
           ["Python proxy for Home Assistant: state cache, offline queue of service calls"], "own")
 ma = N("ma", hacli.r + 18, RC + 36, cw, "cfg", "Music Assistant 2.10.4",
-       ["ghcr.io/music-assistant/server on the odroid; AirPlay to the speaker"], "upstream + our config")
+       ["ghcr.io/music-assistant/server on the HA host; AirPlay to the speaker"], "upstream + our config")
 wcli = N("wcli", ma.r + 18, RC + 36, cw, "ownrepo", "weather-cli 0.2.0",
          ["Python, `weather say --now|--tomorrow|...`: HA + Open-Meteo, Russian phrases"], "own repo, MIT")
 row1b = max(ha.b, hacli.b, ma.b, wcli.b)
