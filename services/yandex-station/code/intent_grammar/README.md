@@ -301,6 +301,11 @@ python3 -m intent_grammar nightly label "<phrase>" <TRUTH>                    # 
 
 Every night at 03:30 (`systemd/aisis-intent-nightly.timer`, `Persistent=true` so a missed night runs at the next boot; `systemd/aisis-intent-nightly.service` runs `nightly run`):
 
+0. **Source check** (`prepare`/`run`, before anything is read or written): the checkout that executes the loop (its router and scorer measure, whatever grammar file is given) must equal a freshly
+   fetched `origin/main`. Behind, ahead, diverged, not a checkout, a failed fetch or any git failure stops the night: exit 2, one Telegram line with the counts, no corpus row, no baseline change, no
+   session. That is «measurement not performed», not a red gate, and it is never a `gate.failures` line. `--dry-run` does not fetch (it compares with `origin/main` as last fetched). The summary and
+   `backtest.json` carry `source` (executing revision, mainline revision, whether it was fetched, grammar digest). Repair: `git pull --ff-only` in the checkout the unit runs from. Candidate `backtest` runs in a
+   worktree are not restricted: a rule-2 regression measured from a verified source keeps its report, its unchanged gate and the blocked repair session.
 1. **Extract** the last 24 h of spoken utterances from the dialog store with the layer that answered each (quasar fast layer / brain / nothing).
 2. **Grow the corpus** (see below), then **measure**: the production route over the labelled corpora with the previous promoted report as baseline (`--route combined`,
    the grammar's `gate:` with the held-out ratchet `gate.holdout`, the emergency safety set `gate.safety`, and the reported 90 % `gate.goal`). The report is written to the

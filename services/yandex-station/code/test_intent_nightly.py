@@ -541,7 +541,10 @@ class BlockedGateTests(StoreFixture):
 class NightlyCommandTests(StoreFixture):
     """`nightly run` end to end with a fake launcher, a recording Telegram and a recording harness."""
 
-    def run_cli(self, *flags, gate=None, env=None, top=()):
+    VERIFIED = nightly.Source("a" * 40, "a" * 40, True)
+
+    def run_cli(self, *flags, gate=None, env=None, top=(), source=VERIFIED):
+        """`source=None` runs the real source verification; by default the source is a given verified one (these tests are not about git)."""
         self.write_corpus() if not self.corpus.exists() else None
         record = self.dir / "record"
         launcher = self.dir / "launcher"
@@ -550,7 +553,8 @@ class NightlyCommandTests(StoreFixture):
         argv = [*top, "--grammar", self.bundle({} if gate is None else gate), "nightly", "run", "--db", str(self.db), "--hours", "1000000",
                 "--corpus", str(self.corpus), "--out", str(self.out), "--repo", str(self.dir), "--launcher", str(launcher), *flags]
         stdout, stderr = io.StringIO(), io.StringIO()
-        with mock.patch.dict(os.environ, env or {}), mock.patch.object(nightly, "tg_note") as tg, \
+        verify = {"return_value": source} if source else {"side_effect": nightly.verify_measurement_source}
+        with mock.patch.dict(os.environ, env or {}), mock.patch.object(nightly, "tg_note") as tg, mock.patch.object(nightly, "verify_measurement_source", **verify), \
                 contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             code = cli.main(argv)
         return SimpleNamespace(code=code, stdout=stdout.getvalue(), stderr=stderr.getvalue(), tg=tg, record=record)
@@ -624,6 +628,99 @@ class NightlyCommandTests(StoreFixture):
         self.assertEqual(result.code, 2)
         self.assertIn("Jev module", result.stderr)
         self.assertFalse(result.record.exists())
+
+    GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+               "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+
+    def git(self, directory, *args):
+        subprocess.run(["git", "-C", str(directory), *args], check=True, capture_output=True, env={**os.environ, **self.GIT_ENV})
+
+    def commit(self, directory, name):
+        (Path(directory) / name).write_text(name, encoding="utf-8")
+        self.git(directory, "add", name)
+        self.git(directory, "commit", "-q", "-m", name)
+
+    def revision(self, directory):
+        return subprocess.run(["git", "-C", str(directory), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+    def origin_and_clone(self):
+        """A local origin with one commit on main and a clone of it: the measuring checkout."""
+        origin, clone = self.dir / "origin", self.dir / "clone"
+        self.git(self.dir, "init", "-q", "-b", "main", str(origin))
+        self.commit(origin, "first")
+        self.git(self.dir, "clone", "-q", str(origin), str(clone))
+        return origin, clone
+
+    def test_a_measuring_checkout_behind_origin_is_refused_with_the_counts(self):
+        origin, clone = self.origin_and_clone()
+        self.commit(origin, "second")
+        self.commit(origin, "third")
+        with self.assertRaises(nightly.SourceError) as refused:
+            nightly.verify_measurement_source(code_dir=clone)
+        self.assertIn("2 commits behind and 0 ahead", str(refused.exception))
+        self.assertIn("позади на 2", refused.exception.owner_note)
+
+    def test_a_checkout_ahead_of_or_diverged_from_origin_is_refused_too(self):
+        origin, clone = self.origin_and_clone()
+        self.commit(clone, "local")
+        with self.assertRaises(nightly.SourceError) as ahead:
+            nightly.verify_measurement_source(code_dir=clone)
+        self.assertIn("0 commits behind and 1 ahead", str(ahead.exception))
+        self.commit(origin, "remote")
+        with self.assertRaises(nightly.SourceError) as diverged:
+            nightly.verify_measurement_source(code_dir=clone)
+        self.assertIn("1 commits behind and 1 ahead", str(diverged.exception))
+
+    def test_the_current_checkout_is_verified_and_a_dry_run_does_not_touch_the_network(self):
+        origin, clone = self.origin_and_clone()
+        source = nightly.verify_measurement_source(code_dir=clone)
+        self.assertEqual((source.revision, source.mainline, source.fetched), (self.revision(clone),) * 2 + (True,))
+        self.commit(origin, "later")
+        self.assertEqual(nightly.verify_measurement_source(fetch=False, code_dir=clone).fetched, False)      # the cached ref still says current
+        with self.assertRaises(nightly.SourceError):
+            nightly.verify_measurement_source(code_dir=clone)                                                  # the fetch sees what origin gained
+
+    def test_unknown_freshness_is_a_refusal_not_a_pass(self):
+        origin, clone = self.origin_and_clone()
+        self.git(clone, "remote", "set-url", "origin", str(self.dir / "gone"))          # the cached origin/main still equals HEAD
+        with self.assertRaises(nightly.SourceError) as failed_fetch:
+            nightly.verify_measurement_source(code_dir=clone)
+        self.assertIn("git fetch", failed_fetch.exception.owner_note)
+        plain = self.dir / "plain"
+        plain.mkdir()
+        with self.assertRaises(nightly.SourceError) as not_a_checkout:
+            nightly.verify_measurement_source(code_dir=plain)
+        self.assertIn("nothing was measured", str(not_a_checkout.exception))
+
+    def test_stale_executing_code_stops_the_night_even_with_a_fresh_external_grammar(self):
+        origin, clone = self.origin_and_clone()
+        self.commit(origin, "later")
+        self.git(clone, "fetch", "-q")                    # the dry run reads the ref as last fetched
+        self.write_corpus()
+        corpus_before, reports_before = tree(self.corpus), tree(self.reports)
+        for flags in ((), ("--dry-run",)):
+            with self.subTest(flags=flags), mock.patch.object(nightly, "CODE_DIR", clone):
+                result = self.run_cli(*flags, source=None)
+                self.assertEqual(result.code, 2)
+                self.assertIn("1 commits behind", result.stderr)
+                self.assertNotIn("gate BLOCKED", result.stderr)
+                self.assertFalse(self.out.exists())
+                self.assertFalse(result.record.exists())
+                self.assertEqual((tree(self.corpus), tree(self.reports)), (corpus_before, reports_before))
+                self.assertEqual(result.tg.called, "--dry-run" not in flags)
+                if not flags:
+                    self.assertIn("позади на 1", result.tg.call_args.args[0])
+
+    def test_a_verified_night_records_where_its_measurement_came_from(self):
+        origin, clone = self.origin_and_clone()
+        with mock.patch.object(nightly, "CODE_DIR", clone):
+            result = self.run_cli(source=None)
+        self.assertEqual(result.code, 0, result.stderr)
+        day = next(p for p in self.out.iterdir() if p.is_dir())
+        head = self.revision(clone)
+        expected = {"revision": head, "mainline": head, "fetched": True, "grammar_sha256": load(self.dir / "gate.json").sha256}
+        self.assertEqual(self.summary(day)["source"], expected)
+        self.assertEqual(json.loads((day / "backtest.json").read_text(encoding="utf-8"))["source"], expected)
 
     def test_jev_failures_and_unused_feedback_are_loud(self):
         def failing(text, intents):

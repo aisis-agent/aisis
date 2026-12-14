@@ -178,7 +178,7 @@ def cmd_nightly(args: argparse.Namespace) -> int:
     except nightly.NightlyError as err:
         print(f"intent_grammar: nightly: {err}", file=sys.stderr)
         if args.action in ("prepare", "run") and not args.dry_run:
-            nightly.tg_note("Ночной разбор интентов остановился, причина в журнале aisis-intent-nightly")
+            nightly.tg_note(err.owner_note if isinstance(err, nightly.SourceError) else "Ночной разбор интентов остановился, причина в журнале aisis-intent-nightly")
         return 2
 
 
@@ -206,6 +206,7 @@ def _nightly(args: argparse.Namespace) -> int:
             print(f"WARNING: the harness did not take the hatch requests of {', '.join(result['failed'])}; asked again next morning", file=sys.stderr)
             return 1
         return 0
+    source = nightly.verify_measurement_source(fetch=not args.dry_run)      # before any read or write: a source that is not the mainline measures nothing
     label = None
     if args.jev:
         key = os.environ.get("VERCEL_JEV_KEY")
@@ -214,7 +215,7 @@ def _nightly(args: argparse.Namespace) -> int:
                                        "(~/.config/aisis/intent-nightly.env) or drop --jev; nothing was prepared")
         label = nightly.jev_labeller(key)
     out = nightly.prepare(grammar_path=args.grammar, corpus=args.corpus, db=args.db, hours=args.hours, out_root=args.out, label=label,
-                          dry_run=args.dry_run)
+                          dry_run=args.dry_run, source=source)
     summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
     growth = summary["corpus_growth"]
     failures = nightly.gate_failures(summary)

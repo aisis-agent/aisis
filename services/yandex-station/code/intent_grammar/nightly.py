@@ -22,7 +22,7 @@ import subprocess
 import time
 from collections import Counter
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from types import SimpleNamespace
 from datetime import datetime
 from pathlib import Path
@@ -285,17 +285,81 @@ def grow_corpus(corpus_dir: Path, candidates: list[Labelled], *, dry_run: bool =
     return {"candidates": len(candidates), "new": len(fresh), "appended": 0 if dry_run else len(fresh), "duplicates": duplicates}
 
 
+# ── the measured source ─────────────────────────────────────────────────────
+
+UPSTREAM = "origin/main"
+GIT_TIMEOUT = 60
+CODE_DIR = Path(__file__).resolve().parent      # the checkout whose grammar loader, router and scorer make the measurement
+
+
+class SourceError(NightlyError):
+    """The measured source is not verifiably the current mainline: nothing was measured, so this is no red gate.
+
+    `owner_note` is the Telegram line (counts only, never a path or an utterance); the message is for the journal."""
+
+    def __init__(self, message: str, owner_note: str):
+        super().__init__(message)
+        self.owner_note = owner_note
+
+
+@dataclass(frozen=True)
+class Source:
+    """What the night measured: the executing revision, the mainline it equals, and whether that mainline was fetched just now."""
+    revision: str
+    mainline: str
+    fetched: bool
+
+
+def _unverifiable(step: str, why: str) -> SourceError:
+    return SourceError(f"cannot verify that the measuring checkout is {UPSTREAM}: git {step} {why}; nothing was measured, the corpus, the baseline and the session are untouched",
+                       f"Ночной разбор остановлен: не удалось проверить, что код измерения совпадает с {UPSTREAM} (git {step}). "
+                       "Измерение не выполнено, корпус и базовый отчёт не тронуты, сессия не запущена.")
+
+
+def _git(directory: Path, *args: str) -> str:
+    try:
+        done = subprocess.run(["git", "-C", str(directory), *args], capture_output=True, text=True, timeout=GIT_TIMEOUT, check=False,
+                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise _unverifiable(args[0], f"did not run ({type(err).__name__})") from None
+    if done.returncode != 0:
+        raise _unverifiable(args[0], f"failed in {directory}: {done.stderr.strip()[:200]}")
+    return done.stdout.strip()
+
+
+def verify_measurement_source(*, fetch: bool = True, code_dir: Path | None = None, upstream: str = UPSTREAM) -> Source:
+    """Return the verified source of the night, or raise `SourceError` before anything is read or written.
+
+    The combined route runs the router and scorer of the checkout that executes this module, whatever grammar file it is
+    given, so that checkout (not the grammar's directory) must be exactly `upstream`: behind, ahead, diverged, not a checkout,
+    a failed fetch (an old remote-tracking ref proves nothing) or any git failure all refuse. A dry run never touches the
+    network: it compares with the ref as last fetched (`Source.fetched` is then False)."""
+    top = Path(_git(code_dir or CODE_DIR, "rev-parse", "--show-toplevel"))
+    if fetch:
+        remote, _, branch = upstream.partition("/")
+        _git(top, "fetch", "--quiet", remote, branch)
+    revision, mainline = _git(top, "rev-parse", "HEAD"), _git(top, "rev-parse", "--verify", f"{upstream}^{{commit}}")
+    if revision != mainline:
+        behind, ahead = int(_git(top, "rev-list", "--count", f"HEAD..{upstream}")), int(_git(top, "rev-list", "--count", f"{upstream}..HEAD"))
+        raise SourceError(f"the measuring checkout {top} is {behind} commits behind and {ahead} ahead of {upstream} ({revision[:10]} vs {mainline[:10]}); nothing was measured, "
+                          f"the corpus, the baseline and the session are untouched. Fast-forward it (git pull --ff-only) and run again",
+                          f"Ночной разбор остановлен: код измерения не совпадает с {upstream} (позади на {behind}, впереди на {ahead} коммитов). "
+                          "Измерение не выполнено, корпус и базовый отчёт не тронуты, сессия не запущена.")
+    return Source(revision, mainline, fetch)
+
+
 # ── preparation ─────────────────────────────────────────────────────────────
 
 def prepare(*, grammar_path: str | Path | None, corpus: str | None, db: str, hours: float, out_root: str,
             label: Callable[[str, dict[str, str]], tuple[str, float] | None] | None = None,
-            now: float | None = None, dry_run: bool = False) -> Path:
+            now: float | None = None, dry_run: bool = False, source: Source | None = None) -> Path:
     """Write the day's private working directory and return it. `label(text, intents)` is the optional Jev step.
 
     `dry_run` leaves the world as it was apart from the working directory: no corpus row, no baseline promotion, no
     report lock, no Jev call; the summary says what would have been appended."""
     now = now if now is not None else time.time()
     grammar = load(grammar_path or DEFAULT_BUNDLE)
+    provenance = None if source is None else {**asdict(source), "grammar_sha256": grammar.sha256}
     day = datetime.fromtimestamp(now).strftime("%Y-%m-%d")
     out_dir = Path(out_root).expanduser()
     out = out_dir / day
@@ -354,6 +418,7 @@ def prepare(*, grammar_path: str | Path | None, corpus: str | None, db: str, hou
                                                decide=_measured(grammar), route="combined", require_baseline=True,
                                                dialog_rows=backtest.load_dialog_rows(corpus_dir, fixture=backtest.gates_dialog(grammar)))
                 promote = report["gate"]["ok"] and not dry_run
+                report["source"] = provenance
                 backtest.save_report(report, out / "backtest.json", latest=backtest.reports_dir() / "latest.json" if promote else None)
             os.chmod(out / "backtest.json", 0o600)       # it holds the dev utterances
 
@@ -371,6 +436,7 @@ def prepare(*, grammar_path: str | Path | None, corpus: str | None, db: str, hou
         "lost_rows": None if report is None or not report.get("compare") else report["compare"]["lost_rows"],
         "relabelled": None if report is None or not report.get("compare") else len(report["compare"]["relabelled"]),
         "legacy_floor": None if report is None else report.get("legacy_floor"),
+        "source": provenance,
     }
     _write(out / "summary.json", summary)
     _write(out / "clusters.json", cluster_rows)
