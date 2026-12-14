@@ -23,6 +23,7 @@ LOG = logging.getLogger("aisis.spotter_clips")
 RATE = 16000
 MIN_MS = 150                # shorter than a syllable: the stream held its headers only
 MAX_S = 20                  # a spoken command is a few seconds; whatever is longer is cut, never held whole in memory
+SILENT_REASON = "silent"    # `reason` of a clip whose recording holds no speech to the VAD: shadow mark only, nothing acts on it
 MAX_TS_SKEW_S = 120         # a sender clock further off than this is not trusted for the clip's time
 DECODE_TIMEOUT_S = 20
 
@@ -78,14 +79,17 @@ def clip_time(sent_ms: str | None, now: float) -> float:
 
 
 def archive(db_path: str, audio: bytes, transcript: str, station: str | None = None, sent_ms: str | None = None,
-            now: float | None = None) -> dict:
+            now: float | None = None, voiced_ms=None) -> dict:
     """Decode and archive one upload; returns {"clip": id, "dur": seconds}. Raises Rejected."""
-    return archive_decoded(db_path, audio, transcript, station, sent_ms, now)[0]
+    return archive_decoded(db_path, audio, transcript, station, sent_ms, now, voiced_ms)[0]
 
 
 def archive_decoded(db_path: str, audio: bytes, transcript: str, station: str | None = None, sent_ms: str | None = None,
-                    now: float | None = None) -> tuple[dict, bytes]:
-    """`archive`, and the 16 kHz mono s16le PCM it decoded (for a second recogniser: the upload is decoded once). Raises Rejected."""
+                    now: float | None = None, voiced_ms=None) -> tuple[dict, bytes]:
+    """`archive`, and the 16 kHz mono s16le PCM it decoded (for a second recogniser: the upload is decoded once). Raises Rejected.
+
+    `voiced_ms(pcm)` is the gateway's VAD reading of the recording. Zero marks the clip silent (shadow, #271): the speaker acted on its own
+    reading before the upload came, so the mark changes nothing but the log line and the clip feed caption."""
     now = time.time() if now is None else now
     transcript = transcript.strip()
     if not transcript:
@@ -97,10 +101,15 @@ def archive_decoded(db_path: str, audio: bytes, transcript: str, station: str | 
     if duration_ms < MIN_MS:
         raise Rejected("short")
     rms, peak = levels(pcm)
+    speech_ms = None if voiced_ms is None else voiced_ms(pcm)
+    silent = speech_ms == 0
     clip_id = voiceclips.save(db_path, pcm, RATE, {
+        "voiced_ms": speech_ms, "reason": SILENT_REASON if silent else None,
         "ts": clip_time(sent_ms, now), "rms": rms, "peak": peak, "status": "sent", "trigger": voiceclips.SPOTTER_TRIGGER,
         "engine": voiceclips.SPOTTER_ENGINE, "transcript": transcript, "station": station or None})
     if clip_id is None:
         raise Rejected("save_failed")
+    if silent:
+        LOG.info("stt_spotter_silent_shadow clip=%s rms=%d peak=%d", clip_id, rms, peak)
     LOG.info("spotter_clip clip=%s dur_ms=%d rms=%d peak=%d text=%r", clip_id, duration_ms, rms, peak, transcript)
     return {"clip": clip_id, "dur": duration_ms / 1000}, pcm

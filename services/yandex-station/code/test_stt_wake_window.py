@@ -240,17 +240,17 @@ class Replay(unittest.TestCase):
         self.assertEqual(messages, [{"text": "Стоп.", "end_of_utt": True}])
         self.assertEqual([row[0] for row in rows], ["activation", "sent"])
 
-    def test_the_name_lead_is_counted_by_the_gate_and_heard_by_the_speaker_check_only(self):
+    def test_the_name_lead_is_counted_by_the_gate_and_heard_by_nobody(self):
         utt = stt_wyoming.Utterance(pcm=bytes(640), rate=RATE, voiced=8, trailing_ms=0, rms=1, peak=1, voiced_rms=4000.0, floor_rms=None, swing=9.0)
         tuning = stt_wyoming.Tuning.from_env({})
         self.assertEqual(stt_wyoming.judge(utt, tuning), "short")
-        led = stt_wyoming.replace(utt, lead_pcm=b"\x01\x00" * 8, lead_voiced_ms=380)
+        led = stt_wyoming.replace(utt, lead_voiced_ms=380)
         self.assertIsNone(stt_wyoming.judge(led, tuning))
-        self.assertEqual(led.speaker_pcm, b"\x01\x00" * 8 + utt.speech_pcm)
+        self.assertEqual(led.speaker_pcm, utt.speech_pcm, "the speaker check scores the request alone, never the owner's name (#181)")
         self.assertEqual(led.speech_pcm, utt.speech_pcm, "the recognizer's and the archive's audio stays the request alone")
 
-    def test_the_speaker_check_hears_the_name_the_recognizer_does_not(self):
-        """Enforce mode judges the voice on at least a second of audio; the request alone may be shorter than that."""
+    def test_the_speaker_check_hears_the_request_alone_not_the_name_before_it(self):
+        """A guest speaking right after the owner's bare wake word must not be scored with the owner's name audio in front of their voice (#181)."""
         heard = []
 
         def spy(gateway):
@@ -263,13 +263,13 @@ class Replay(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertFalse(self.heard_the_name(calls[0]))
         self.assertEqual(len(heard), 1)
-        self.assertTrue(self.heard_the_name(heard[0]))
-        self.assertGreater(len(heard[0]), len(calls[0]))
+        self.assertFalse(self.heard_the_name(heard[0]))
+        self.assertEqual(heard[0], calls[0], "the speaker check hears the audio the recognizer heard")
 
     def test_the_vad_hangover_right_after_the_cut_does_not_take_the_name_credit_meant_for_the_request(self):
         """A pause longer than the Endpoint's silence closes the hangover frames as an utterance of their own: it is a blip. The request
         that follows a second later is 60 ms of loud frames plus the VAD's own hangover, 160 ms: it passes only with the name's credit,
-        and its speaker check hears the name."""
+        and its speaker check hears the request alone."""
         heard = []
 
         def spy(gateway):
@@ -284,7 +284,7 @@ class Replay(unittest.TestCase):
         self.assertEqual(messages, [{"text": "Стоп.", "end_of_utt": True}])
         self.assertEqual([row[:2] for row in rows], [("activation", "wake_window"), ("gate", "short"), ("sent", None)])
         self.assertEqual(len(heard), 1)
-        self.assertTrue(self.heard_the_name(heard[0]))
+        self.assertFalse(self.heard_the_name(heard[0]))
 
     def test_an_utterance_with_less_speech_than_the_vad_hangover_does_not_get_the_name(self):
         """100 ms of speech after the cut (5 frames) is what a hangover alone can make: no credit, dropped as a blip."""
@@ -316,7 +316,7 @@ class Replay(unittest.TestCase):
         messages, calls, rows = self.session(pcm, ["Стоп."], setup=spy)
         self.assertEqual(len(calls), 1)
         self.assertEqual(messages, [{"text": "Стоп.", "end_of_utt": True}])
-        self.assertTrue(self.heard_the_name(heard[0]))
+        self.assertFalse(self.heard_the_name(heard[0]), "the speaker check scores the request alone (#181)")
 
     def test_a_wall_clock_jump_between_chunks_does_not_expire_the_name(self):
         """The age counts stream audio, not the clock: a 30 s jump (stalled loop, NTP step) between chunks, after the name is cut, leaves the name credit intact."""
@@ -332,7 +332,7 @@ class Replay(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertFalse(self.heard_the_name(calls[0]), "the name was not cut: the jump came before the decision")
         self.assertEqual(messages, [{"text": "Стоп.", "end_of_utt": True}])
-        self.assertTrue(self.heard_the_name(heard[0]))
+        self.assertFalse(self.heard_the_name(heard[0]), "the speaker check scores the request alone (#181)")
         self.assertEqual(rows, [("activation", "wake_window", None), ("sent", None, "Стоп.")])
 
     def test_a_short_sound_long_after_the_name_does_not_get_it(self):
@@ -376,7 +376,7 @@ class Replay(unittest.TestCase):
         self.assertEqual(messages, [{"text": "", "end_of_utt": True, "rejected": "wake_word"}])
         self.assertEqual(rows, [("gate", "short", None), ("activation", "wake_position", None)])
 
-    def test_a_one_word_request_after_a_name_taken_by_its_place_is_not_dropped_and_the_speaker_check_hears_the_name(self):
+    def test_a_one_word_request_after_a_name_taken_by_its_place_is_not_dropped_and_the_speaker_check_does_not_hear_the_name(self):
         heard = []
 
         def spy(gateway):
@@ -390,7 +390,7 @@ class Replay(unittest.TestCase):
         self.assertFalse(self.heard_the_name(calls[0]))
         self.assertEqual(messages, [{"text": "Стоп.", "end_of_utt": True}])
         self.assertEqual(len(heard), 1)
-        self.assertTrue(self.heard_the_name(heard[0]))
+        self.assertFalse(self.heard_the_name(heard[0]), "the speaker check scores the request alone (#181)")
 
     def test_an_utterance_that_reaches_the_end_of_the_history_is_recognised_as_before(self):
         """Ended 20 ms in front of the history's end: a request's first word may start there, so it is not taken for the name."""
@@ -437,7 +437,7 @@ class Replay(unittest.TestCase):
         messages, calls, rows = self.session(pcm, ["Стоп."], setup=spy)
         self.assertEqual(len(calls), 1)
         self.assertEqual(messages, [{"text": "Стоп.", "end_of_utt": True}])
-        self.assertTrue(self.heard_the_name(heard[0]))
+        self.assertFalse(self.heard_the_name(heard[0]), "the speaker check scores the request alone (#181)")
 
     def test_a_short_sound_long_after_a_name_taken_by_its_place_does_not_get_it(self):
         pcm = squares(activation_stream(name_end_ms=self.LATE_NAME_END, gap_ms=8000, request_ms=140, live_ms=9500))

@@ -26,6 +26,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable
 
+import key_pause
 import voice_vocab
 
 LOG = logging.getLogger("aisis.asr_correct")
@@ -269,13 +270,15 @@ class Corrector:
 
     def __init__(self, load_credentials: Callable[[], list], post: Callable[..., Any],
                  catalog: Callable[[], voice_vocab.Catalog], log_db: str | None = None,
-                 settings: Callable[[], dict[str, Any]] = load_settings, now: Callable[[], float] = time.monotonic):
+                 settings: Callable[[], dict[str, Any]] = load_settings, now: Callable[[], float] = time.monotonic,
+                 pauses: key_pause.KeyPause | None = None):
         self._load = load_credentials
         self._post = post
         self._catalog = catalog
         self._log_db = log_db
         self._settings = settings
         self._now = now
+        self._pauses = pauses
         self._credentials: list = []
         self._loaded = 0.0
         self._cooldown: dict[str, float] = {}
@@ -286,11 +289,25 @@ class Corrector:
         if not self._credentials or self._now() - self._loaded > 300:
             self._credentials = self._load()
             self._loaded = self._now()
-        live = [c for c in self._credentials if cooldown.get(c.fingerprint, 0) <= self._now()]
+        live = [c for c in self._credentials if cooldown.get(c.fingerprint, 0) <= self._now()
+                and (self._pauses is None or self._pauses.paused_until(c.fingerprint) is None)]   # a key the router paused for billing is not probed
         if not live:
             return []
         self._next = (self._next + 1) % len(live)
         return live[self._next:] + live[:self._next]
+
+    def _pause_for_billing(self, credential: Any, error: Exception, cooldown: float, cooldowns: dict[str, float]) -> None:
+        """A key out of credit or at its usage limit (the failure carries the provider's resume time or asks to escalate) stays paused until
+        then, persisted for the router and the next start; the owner hears of that window once."""
+        resume_at = getattr(error, "resume_at", None)
+        escalate = bool(getattr(error, "escalate", False))
+        if self._pauses is None or (resume_at is None and not escalate):
+            return
+        wall = self._pauses.clock()
+        until, strikes = key_pause.pause_until(wall, cooldown, resume_at, escalate, self._pauses.strikes(credential.fingerprint))
+        cooldowns[credential.fingerprint] = self._now() + (until - wall)
+        self._pauses.pause(credential.fingerprint, until, strikes)
+        self._pauses.alert_once(credential.fingerprint, str(getattr(credential, "label", "?"))[:32], str(error)[:60], until)
 
     async def _ask(self, settings: dict[str, Any], system: str, message: str, budget: float,
                    cooldowns: dict[str, float] | None = None) -> tuple[str, str]:
@@ -317,6 +334,7 @@ class Corrector:
             except Exception as error:  # claude_primary.Failover carries a cooldown; anything else is transport
                 cooldown = float(getattr(error, "cooldown_seconds", 30))
                 cooldowns[credential.fingerprint] = self._now() + min(cooldown, 600)
+                self._pause_for_billing(credential, error, cooldown, cooldowns)
                 LOG.warning("asr_correct key_failed code=%s cooldown=%ss", type(error).__name__, int(cooldown))
         return "", "no_key"
 
