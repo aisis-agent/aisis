@@ -1,0 +1,2 @@
+# Files whose bytes are pinned by SHA-256 in an overlay builder and that hold a property access (`decision.local`), not a host name.
+services/yandex-station/overlays/quasar-admission/src/admission.ts

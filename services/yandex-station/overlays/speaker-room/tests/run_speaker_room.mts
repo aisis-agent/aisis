@@ -22,18 +22,18 @@ const areaOf: Record<string, string> = {
   'light.motion_light_motion_light': 'Прихожая',
   'climate.kondei_1': 'Гостиная', 'climate.kondei_2': 'Второй этаж',
   // one player per station, named after its device id
-  'media_player.aisis_speaker_m00zrw3008rajg': 'Студия',
-  'media_player.yandex_station_m0011hm00z86hg': 'Гостиная',
+  'media_player.aisis_speaker_m0studio00001': 'Студия',
+  'media_player.yandex_station_m0living00003': 'Гостиная',
   'media_player.stantsiia_mini_gostinaia': 'Гостиная',
-  'media_player.yandex_station_m10dst310hxnpk': 'Спальня',
+  'media_player.yandex_station_m0bedroom0002': 'Спальня',
   'media_player.yandex_station_m0floor2': 'Второй этаж',
   'media_player.yandex_station_m0corner0': 'Угол',
   // the Studio speaker's player also exists under the Yandex integration, in another area: the AISIS one must win
-  'media_player.yandex_station_m00zrw3008rajg': 'Кухня'
+  'media_player.yandex_station_m0studio00001': 'Кухня'
 }
-const STUDIO = 'M00ZRW3008RAJG'
-const LIVING = 'M0011HM00Z86HG'
-const BEDROOM = 'M10DST310HXNPK'
+const STUDIO = 'M0STUDIO00001'
+const LIVING = 'M0LIVING00003'
+const BEDROOM = 'M0BEDROOM0002'
 const SECOND_FLOOR = 'M0FLOOR2'
 const CORNER = 'M0CORNER0'
 
@@ -136,7 +136,7 @@ async function say (text: string, deviceId?: string) {
   check('unknown station: the living room (previous default)', JSON.stringify(touched()) === '["light.gostinaia_globus_socket_1"]', touched())
   await say('включи свет', CORNER)
   check('station in a non-room area: the living room (previous default)', JSON.stringify(touched()) === '["light.gostinaia_globus_socket_1"]', touched())
-  await say('включи свет', 'm00zrw3008rajg')
+  await say('включи свет', 'm0studio00001')
   check('device id case does not matter', JSON.stringify(touched()) === JSON.stringify(STUDIO_LIGHTS), touched())
 }
 

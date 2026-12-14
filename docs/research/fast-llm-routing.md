@@ -82,7 +82,7 @@ Notes that decide the table:
 
 ## 5. Self-hosting 1000 tok/s on the home PC
 
-Measured on `ubuntu-pc` (read-only commands): NVIDIA GeForce RTX 4060, 8,188 MiB VRAM, **6,106 MiB already used** (wyoming whisper large-v3-turbo 2.2 GB, a second wyoming process 1.4 GB, `hyper-task` python 2.7 GB, desktop apps), memory clock 8,501 MHz on a 128-bit bus = 272 GB/s [derived], 115 W; CPU Ryzen 5 5600 (6c/12t), 60 GB RAM. No `vllm`, `llama-server`, `llama-cli`, `ollama` or `llama_cpp` installed, nothing was installed or run, so **the figures below are estimates, not measurements**.
+Measured on the GPU host (read-only commands): NVIDIA GeForce RTX 4060, 8,188 MiB VRAM, **6,106 MiB already used** (wyoming whisper large-v3-turbo 2.2 GB, a second wyoming process 1.4 GB, `hyper-task` python 2.7 GB, desktop apps), memory clock 8,501 MHz on a 128-bit bus = 272 GB/s [derived], 115 W; CPU Ryzen 5 5600 (6c/12t), 60 GB RAM. No `vllm`, `llama-server`, `llama-cli`, `ollama` or `llama_cpp` installed, nothing was installed or run, so **the figures below are estimates, not measurements**.
 
 Single-stream decoding is memory-bandwidth bound: tok/s ≤ 272 GB/s ÷ weight bytes, and real engines reach ~40–60% of that [INFERENCE].
 

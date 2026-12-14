@@ -135,7 +135,7 @@
 <rect x="38" y="1290" width="315" height="104" rx="32" fill="#bbdefb" stroke="#1565c0" stroke-width="2"/>
 <text x="195.5" y="1321" text-anchor="middle" font-size="17" font-weight="bold" fill="#1b1b1b">Home Assistant 2026.9.3</text>
 <text x="195.5" y="1345" text-anchor="middle" font-size="14" fill="#222">image home-assistant:stable on the</text>
-<text x="195.5" y="1363" text-anchor="middle" font-size="14" fill="#222">odroid, REST :8123</text>
+<text x="195.5" y="1363" text-anchor="middle" font-size="14" fill="#222">HA host, REST :8123</text>
 <text x="195.5" y="1385" text-anchor="middle" font-size="13" font-style="italic" fill="#3b3b3b">upstream + our config</text>
 <rect x="413" y="1290" width="315" height="122" fill="#c8e6c9" stroke="#2e7d32" stroke-width="2"/>
 <text x="570.5" y="1321" text-anchor="middle" font-size="17" font-weight="bold" fill="#1b1b1b">aisis-ha-cli :8795</text>
@@ -146,7 +146,7 @@
 <rect x="746" y="1290" width="315" height="104" rx="32" fill="#bbdefb" stroke="#1565c0" stroke-width="2"/>
 <text x="903.5" y="1321" text-anchor="middle" font-size="17" font-weight="bold" fill="#1b1b1b">Music Assistant 2.10.4</text>
 <text x="903.5" y="1345" text-anchor="middle" font-size="14" fill="#222">ghcr.io/music-assistant/server on</text>
-<text x="903.5" y="1363" text-anchor="middle" font-size="14" fill="#222">the odroid; AirPlay to the speaker</text>
+<text x="903.5" y="1363" text-anchor="middle" font-size="14" fill="#222">the HA host; AirPlay to the speaker</text>
 <text x="903.5" y="1385" text-anchor="middle" font-size="13" font-style="italic" fill="#3b3b3b">upstream + our config</text>
 <polygon points="1095,1290 1394,1290 1378,1412 1079,1412" fill="#b2dfdb" stroke="#00695c" stroke-width="2"/>
 <text x="1236.5" y="1321" text-anchor="middle" font-size="17" font-weight="bold" fill="#1b1b1b">weather-cli 0.2.0</text>

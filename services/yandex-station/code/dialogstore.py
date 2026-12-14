@@ -22,7 +22,16 @@ DB_PATH = os.environ.get("AISIS_DIALOGS_DB", os.path.expanduser("~/.local/share/
 ROUTER_DB = os.environ.get("AISIS_ROUTER_DB", os.path.expanduser("~/.local/state/aisis/claude/router.sqlite3"))
 ADAPTER_DB = os.environ.get("AISIS_STATE_DB", os.path.expanduser("~/.local/state/aisis/adapter.sqlite3"))
 ADAPTER_UNIT = "aisis-station-adapter"
-DEFAULT_STATION = "M00ZRW3008RAJG"
+
+
+def default_station() -> str:
+    """Device id of the speaker the logs describe: private, so it comes from the environment."""
+    station = os.environ.get("AISIS_DUID", "")
+    if not station:
+        raise RuntimeError("AISIS_DUID is not set (addresses.env, see services/yandex-station/README.md)")
+    return station
+
+
 RETENTION_DAYS = 180
 STALE_RUNNING_S = 600          # dialog without "ended" older than this is shown as interrupted
 BRAIN_ATTACH_WINDOW_S = 180    # router turn is attached to a voice dialog started within this window
@@ -259,8 +268,8 @@ def reclassify_failures(conn):
 class DialogParser:
     """Stateful per-source parser; events attach to the most recently started dialog."""
 
-    def __init__(self, conn, src, station=DEFAULT_STATION):
-        self.src, self.station = src, station
+    def __init__(self, conn, src, station=None):
+        self.src, self.station = src, station or default_station()
         self.cache = {}
         r = conn.execute("SELECT id FROM dialogs WHERE src=? ORDER BY ts_start DESC LIMIT 1", (src,)).fetchone()
         self.cur = r["id"] if r else None
@@ -369,7 +378,7 @@ def store_line(conn, parser, dts, src, line):
     return bool(cur.rowcount)
 
 
-def import_lines(conn, src, items, station=DEFAULT_STATION):
+def import_lines(conn, src, items, station=None):
     """Idempotent bulk import of (dts, line) pairs, e.g. archived log excerpts."""
     parser = DialogParser(conn, src, station)
     n = 0

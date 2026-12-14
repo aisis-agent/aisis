@@ -69,7 +69,7 @@ flowchart TB
   end
   subgraph S_EXEC["7 EXECUTION: home, media, weather"]
     direction LR
-    HA(["<b>Home Assistant</b> 2026.9.3<br/>odroid, docker"])
+    HA(["<b>Home Assistant</b> 2026.9.3<br/>HA host, docker"])
     HACLI["<b>aisis-ha-cli</b> :8795<br/>state cache, offline queue"]
     MA(["<b>Music Assistant</b> 2.10.4"])
     WCLI[/"<b>weather-cli</b> own repo"/]
@@ -191,7 +191,7 @@ So the three plug-in points the upstream server exposes (STT, processor, TTS) ar
 6. **TTS.** The adapter synthesises every spoken reply, whoever decided it: voice «Брачо» through Fish Audio by default,
    the Alice voice through Yandex's uniproxy, SpeechKit optional; ffmpeg turns it into Ogg Opus.
 7. **Execution.** `aisis-ha-cli` is the always-on proxy for Home Assistant (state cache, queue of calls while HA
-   restarts). Home Assistant and Music Assistant run in docker on the odroid. `weather-cli` answers weather.
+   restarts). Home Assistant and Music Assistant run in docker on the HA host. `weather-cli` answers weather.
 8. **Brain.** Only for what nothing else answered. No tools: it can talk, not act. The traces of 2026-11-18 show provider `claude`,
    model `claude-sonnet-5-5`; the ChatGPT web tab (driven through CDP by `aisis-station-pm`) is the reserve.
 9. **Ops.** Dashboard, clip feed to Telegram (every heard utterance becomes a post, owner replies become ASR truth),
@@ -388,10 +388,10 @@ in `git log`); "own repo elsewhere" is the owner's other repository.
 | Jev | NLU (advisory) | HTTPS to Vercel AI Gateway, `AISIS_JEV` default `off` | ← adapter | **external service** (TypeSafe's decision model) | `jev.py`, README |
 | weather-cli | execution | Python 0.2.0 (MIT) CLI `weather` | ← adapter skills → HA (via ha-cli), Open-Meteo | **own repo elsewhere** (`alex-mextner/weather-cli`) | `pyproject.toml`, `LICENSE`, `git remote` |
 | aisis-ha-cli | execution | Python, :8795 | ← quasar, adapter, weather-cli → Home Assistant REST | **own** | `hacli.py` |
-| Home Assistant | execution | docker `ghcr.io/home-assistant/home-assistant:stable`, 2026.9.3, odroid :8123 | ← ha-cli | **upstream + our config** (config in the owner's `ha-configs-*` repositories) | compose file, `/api/config` |
-| Music Assistant | execution | docker `ghcr.io/music-assistant/server:2.10.4` (digest pinned), odroid, AirPlay provider | ← adapter, HA | **upstream + our config** | compose file |
+| Home Assistant | execution | docker `ghcr.io/home-assistant/home-assistant:stable`, 2026.9.3, HA host :8123 | ← ha-cli | **upstream + our config** (config in the owner's `ha-configs-*` repositories) | compose file, `/api/config` |
+| Music Assistant | execution | docker `ghcr.io/music-assistant/server:2.10.4` (digest pinned), HA host, AirPlay provider | ← adapter, HA | **upstream + our config** | compose file |
 | `aisis_speaker` HA component | execution | HA custom component 1.0.1 | ← HA → quasar API through the LAN proxy | **vendored, author UNKNOWN**: adopted on 2026-11-19 from the installed copy, no licence or author notice, now maintained in `services/yandex-station/homeassistant/` | `homeassistant/README.md`, `baseline-provenance.json` |
-| `remote_announcements`, `ha-host-actions` (Kodi bridge) | execution | HA custom component; a user service on the odroid | ← HA | **own repo elsewhere** (`ha-configs-*`; codeowner `@alex-mextner`) | component `manifest.json`, git history of the HA config repository |
+| `remote_announcements`, `ha-host-actions` (Kodi bridge) | execution | HA custom component; a user service on the HA host | ← HA | **own repo elsewhere** (`ha-configs-*`; codeowner `@alex-mextner`) | component `manifest.json`, git history of the HA config repository |
 | adapter TTS endpoint + ffmpeg | TTS | in the adapter | ← quasar | **own** (+ upstream `ffmpeg`) | `adapter.py` |
 | Fish Audio, Yandex uniproxy TTS, SpeechKit | TTS | HTTPS / WSS | ← adapter | **external services** (the Alice voice through uniproxy uses Yandex's public developer key; SpeechKit is optional) | `adapter.py`, `uniproxy_tts.py` |
 | `claude_primary.py` | brain | Python JSON command, release directory `claude-primary-<sha>` | ← adapter → Anthropic API, then `aisis-station-pm` | **own**, lives in the unmerged branch `feat/claude-primary-api` and in pinned release directories, not in `main` | release dir, `git branch --contains` |
@@ -421,6 +421,6 @@ in `git log`); "own repo elsewhere" is the owner's other repository.
   `provider=claude`; whether the ChatGPT reserve still works, and whether timers are enabled, was not observed.
 - **Station firmware build and anything on the device beyond root/ADB** was not inspected.
 - **Licences/origins not checked:** the e5-small and speaker-verification ONNX models, the HACS `yandex_station` integration
-  on the odroid, the odroid's `ma-local-audio` image, Fish Audio's «Брачо» voice.
+  on the HA host, its `ma-local-audio` image, Fish Audio's «Брачо» voice.
 - **No live trace** of an emergency phrase, a timer in `on` mode, or an activation-only turn exists in the stored traces
   (27 records); those three cases above come from the code and its tests.
