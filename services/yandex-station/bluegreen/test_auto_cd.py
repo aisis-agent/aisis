@@ -262,6 +262,30 @@ class AutoCdTests(unittest.TestCase):
         self.run_cd("sync")
         self.assertEqual(self.made(), ["unit dashboard", "unit adapter"])
 
+    def test_runtime_units_wait_for_the_token_to_reach_the_speaker_and_follow_once_it_does(self):
+        primary = self.root / "primary"
+        (primary / "scripts").mkdir(parents=True)
+        (primary / "scripts/aisis_secrets.py").write_text(
+            "import os\nfrom pathlib import Path\nRUNTIME = ('runtime.env', [])\n"
+            "def config_dir(): return Path(os.environ['TEST_CONF'])\n"
+            "def read_env(p): return p.read_text() if p.exists() else ''\n"
+            "def read_value(text, key): return 'tok' if key in text else None\n"
+            "def token_reaches_speaker(d): return os.path.exists(os.environ['TEST_REACHED'])\n")
+        (self.conf / "runtime.env").write_text("AISIS_ADAPTER_TOKEN=x\n")
+        reached = self.root / "reached"
+        self.env.update(AISIS_PRIMARY_DIR=str(primary), TEST_CONF=str(self.conf), TEST_REACHED=str(reached))
+        self.write("code/shared.py", "V = 14\n")
+        self.push()
+        self.run_cd("sync")
+        self.assertEqual(self.made(), ["unit dashboard"])   # adapter held, not blamed
+        self.assertEqual((self.state / "auto-cd/held-units").read_text().split(), ["adapter"])
+        self.run_cd("sync")
+        self.assertEqual(self.made(), ["unit dashboard"])
+        reached.write_text("")
+        self.run_cd("sync")
+        self.assertEqual(self.made(), ["unit dashboard", "unit adapter"])
+        self.assertFalse((self.state / "auto-cd/held-units").exists())
+
     def test_a_held_maintenance_marker_defers_the_restart_without_blaming_the_commit(self):
         self.write("code/shared.py", "V = 9\n")
         self.push()
@@ -299,7 +323,9 @@ class AutoCdTests(unittest.TestCase):
 
     def test_changed_units_run_the_installer_and_a_missing_timer_does_too(self):
         (self.root / ".config/systemd/user/aisis-auto-cd.timer").unlink()
+        (self.root / ".config/systemd/user/aisis-main-sync.timer").write_text("")   # the retired ungated timer of an earlier install
         self.run_cd("sync")
+        self.assertFalse((self.root / ".config/systemd/user/aisis-main-sync.timer").exists())
         self.assertEqual(self.made(), ["installer"])
 
     def pending(self, receipt_commit):

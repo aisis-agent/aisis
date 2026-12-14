@@ -95,16 +95,31 @@ sync_primary() {   # sync_primary SHA: only the commit whose CI was verified
 install_units() {
   local out
   out=$("$1/scripts/install-systemd-units.sh" --no-start 2>&1) || { installer_failed=1; log "install-systemd-units.sh failed: $out"; }
+  # One owner of the primary checkout: the retired ungated timer of an earlier install is stopped and removed.
+  systemctl --user disable --now aisis-main-sync.timer >/dev/null 2>&1 || true
+  rm -f "$HOME/.config/systemd/user/aisis-main-sync.timer"
   systemctl --user enable --now aisis-auto-cd.timer aisis-auto-quasar.timer >/dev/null 2>&1 || log "cannot start the aisis-auto-* timers"
 }
 
 sync_job() {
   local target head deployed verdict failed changed units="" tmp
   installer_needed=0 installer_failed=0   # globals: install_units and the rollback in restart_units use them
+  if [[ -s $cd_state/held-units ]] && ! ((dry)) && ! runtime_held adapter; then
+    local held
+    : >"$cd_state/held-units.next"
+    for held in $(sort -u "$cd_state/held-units"); do
+      [[ $(systemctl --user is-active "$(service_of "$held")" 2>/dev/null || true) == active ]] || continue
+      "$here/deploy.sh" unit "$held" || { log "$held not restarted yet; retried next tick"; printf '%s\n' "$held" >>"$cd_state/held-units.next"; }
+    done
+    if [[ -s $cd_state/held-units.next ]]; then mv -f "$cd_state/held-units.next" "$cd_state/held-units"; else rm -f "$cd_state/held-units" "$cd_state/held-units.next"; fi
+  fi
   fast_act_sync || true
   if [[ -e $cd_state/adapter-restart-pending ]] && ((dry)); then log "dry-run: would restart the adapter for fast-act.env"
   elif [[ -e $cd_state/adapter-restart-pending ]]; then
-    if [[ $(systemctl --user is-active aisis-station-adapter.service 2>/dev/null || true) != active ]]; then
+    if runtime_held adapter; then
+      log "adapter held: the adapter token is not on the speaker yet; fast-act.env is read at its next restart"
+      printf '%s\n' adapter >>"$cd_state/held-units"; rm -f "$cd_state/adapter-restart-pending"
+    elif [[ $(systemctl --user is-active aisis-station-adapter.service 2>/dev/null || true) != active ]]; then
       log "adapter is not running: it picks up fast-act.env when it is started"; rm -f "$cd_state/adapter-restart-pending"
     elif "$here/deploy.sh" unit adapter; then rm -f "$cd_state/adapter-restart-pending"; else log "adapter restart for fast-act.env deferred or failed; retried next tick"; fi
   fi
@@ -160,6 +175,24 @@ sync_job() {
   restart_units "$deployed" "$target" "$units"
 }
 
+# runtime_held UNIT: adapter and stt enforce AISIS_ADAPTER_TOKEN from runtime.env the moment they restart, but the speaker container
+# sends it only after a blue/green deploy recreated it. While a token is configured that the running speaker does not carry yet, those
+# units are not restarted (scripts/aisis_secrets.py token_reaches_speaker); they stay on the pending list and follow once it does.
+runtime_held() {
+  case $1 in adapter|stt) ;; *) return 1 ;; esac   # pm authenticates with its own AISIS_PM_TOKEN
+  local secrets=$primary_dir/scripts/aisis_secrets.py
+  [[ -f $secrets ]] || return 1
+  python3 - "$secrets" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("aisis_secrets", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+directory = mod.config_dir()
+token = mod.read_value(mod.read_env(directory / mod.RUNTIME[0]), "AISIS_ADAPTER_TOKEN")
+sys.exit(1 if (not token or mod.token_reaches_speaker(directory)) else 0)   # exit 0 = hold
+PY
+}
+
 service_of() {
   case $1 in
     adapter|stt|pm|lan-proxy) echo "aisis-station-$1.service" ;;
@@ -175,6 +208,12 @@ restart_units() {
     # A service that is not running on this host (an operator pause, a bridge whose browser is gone) is neither started nor allowed to
     # fail the deployment of the others.
     if [[ $(systemctl --user is-active "$(service_of "$unit")" 2>/dev/null || true) != active ]]; then log "$unit is not running: not restarted"; continue; fi
+    if runtime_held "$unit"; then
+      log "$unit held: the adapter token is not on the speaker yet (restarts after the next quasar deploy)"
+      grep -qx "$unit" "$cd_state/held-units" 2>/dev/null || printf '%s\n' "$unit" >>"$cd_state/held-units"
+      [[ $unit != adapter ]] || rm -f "$cd_state/adapter-restart-pending"
+      continue
+    fi
     if "$here/deploy.sh" unit "$unit" 2>"$out"; then status=0; else status=$?; fi
     cat "$out" >&2
     if ((status == 0)); then done_units+="$unit "; [[ $unit != adapter ]] || rm -f "$cd_state/adapter-restart-pending"; continue; fi
@@ -244,6 +283,8 @@ image_job() {
   git -C "$deploy_dir" worktree add -q --detach "$checkout" "$commit" || { log "cannot check out $commit"; return 1; }
   touch "$cd_state/quasar-attempt-$key-$night"
   log "deploying quasar image $key from ${commit:0:9}"
+  # The new container must carry the adapter token; the units that enforce it restart only after the flip (activate below).
+  [[ ! -f $primary_dir/scripts/aisis_secrets.py ]] || python3 "$primary_dir/scripts/aisis_secrets.py" --no-restart init >/dev/null || log "aisis_secrets.py init failed"
   if "$checkout/services/yandex-station/bluegreen/deploy.sh" deploy --image "$image" --corpus-receipt "$receipt"; then status=0; else status=$?; fi
   if ((status == 0)); then
     touch "$cd_state/quasar-done-$key"; log "quasar image $key is live"
