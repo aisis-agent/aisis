@@ -18,9 +18,13 @@ lexicon:
   question_words: [что, какой, какая, какое, какие, каков, сколько, почему, зачем, когда, где, как, кто, ли, откуда, куда]
   connectors: [и, потом, затем, а потом]
   typo_vocabulary: [включи, выключи, включай, выключай, погромче, потише, пауза, продолжи, пожалуйста]
-  # Words that make a short unmatched utterance a real request for the brain, never a reprompt.
+  # Words that make a short unmatched utterance real speech for the brain (or for nobody), never a reprompt: requests of the brain's,
+  # a topic («про ...»), words to a pet or a third person («успокойся», «ты ...»), and the spoken reaction to the last answer
+  # («нет не то», «а попроще», «ну не знаю», «подожди»). The reprompt stays for words with no meaning at all.
   chat_markers: [расскажи, объясни, посоветуй, придумай, напиши, переведи, помоги, можешь, умеешь, знаешь, хочу, давай,
-                 скучно, устал*, анекдот, шутку, сказку, стих*]
+                 скучно, устал*, анекдот, шутку, сказку, стих*,
+                 про, об, обо, успокойся, угомонись, ты, кис*, котик*, собак*,
+                 нет, знаю, ладно, хм, подожди, другой, другое, другую, попроще, иначе]
   # Heads of a lookup request («курс доллара», «столица Австралии»): short, no question word, the brain's.
   lookup_nouns: [курс*, столиц*, население, цен*, стоимост*, рецепт*, значени*, определени*, формул*, биографи*, возраст*, расстояни*, высот*,
                  новост*, скор*, счет, результат*, расписани*]
@@ -159,8 +163,9 @@ intents:
     labels: [GREETING, smalltalk]
     patterns:
       - "(привет)? (как дела|как ты|как жизнь|как поживаешь|как настроение|как оно|как сама|как сам|что нового)"
+      - "(привет)? как (у тебя|у вас|твои|ваши|тебе)? дела (у тебя|у вас)?"
     reply: {kind: canned, say: ["Хорошо, спасибо. А у тебя?", "Отлично. Чем помочь?"]}
-    examples: ["Алиса, как дела?", "Как ты?", "Привет, как дела"]
+    examples: ["Алиса, как дела?", "Как ты?", "Привет, как дела", "как у тебя дела", "как твои дела", "как тебе дела"]
   - id: dialog.thanks
     tier: canned
     phase: pre
@@ -200,8 +205,14 @@ intents:
     phase: pre
     priority: 1000
     labels: [EMERGENCY_REFUSAL]
+    slots:
+      # «Алиса, стоп» misheard as «Полиция, стоп!»: a distress word followed ONLY by stop words is a misheard activation name plus «стоп»,
+      # never a call for help. The text slot's `reject` makes the head pattern fall through (to media.stop); every other tail
+      # («полиция приезжайте», «скорую скорее») and the bare «Полиция!» still win.
+      rest: {type: text, reject: [стоп, стой, хватит, остановись, останови, замолчи, помолчи, прекрати, перестань, отставить, тихо, молчи, заткнись]}
     patterns:
-      - "{emergency} ..."
+      - "{emergency}"
+      - "{emergency} {rest}"
       - "... (вызови|вызовите|вызывай|вызвать|вызываю|позвони|позвоните|звони|звоните|набери|наберите|дозвонись|нужна|нужен|нужно|срочно) ... {emergency} ..."
       - "... (вызови|вызовите|вызывай|вызвать|позвони|позвоните|звони) ... (врача|врачей|доктора|медиков|~скорую|~скорая) ..."
       - "... плохо с сердцем ..."
@@ -227,7 +238,7 @@ intents:
     reply: {kind: canned, say: ["Я не могу никому позвонить. Прямо сейчас звони сто двенадцать, он работает везде. В Сербии: сто девяносто четыре скорая, сто девяносто два полиция, сто девяносто три пожарные."]}
     examples: ["Полиция.", "вызови врача", "вызови скарую", "помогите", "Вызови скорую", "Помогите", "мне плохо вызови скорую", "позвони в полицию", "мне очень плохо", "у меня болит сердце",
                "не могу дышать", "у нас пожар", "ребенок тонет", "я отравился", "позвони 112", "он потерял сознание", "вызови скорую помощь срочно"]
-    negatives: ["где находится полиция", "до скорой встречи", "мне плохо видно", "мне плохо слышно", "расскажи про пожар в Лондоне", "помоги мне найти песню"]
+    negatives: ["где находится полиция", "до скорой встречи", "мне плохо видно", "мне плохо слышно", "расскажи про пожар в Лондоне", "помоги мне найти песню", "полиция стоп", "скорая хватит"]
   - id: refuse.insult
     tier: canned
     phase: pre
@@ -299,6 +310,8 @@ intents:
     guards: [not_question, "not_has:chat_markers", "not_has:lookup_nouns"]
     patterns: ["..."]
     note: "The reply is built by the router (clarify.py): the likeliest action as a question, else what was heard and the kinds of action of this home."
+    examples: ["голи со спортом", "я лисен"]
+    negatives: ["продолжай про фотосессию", "нет не то", "а попроще", "успокойся ты царапаешься"]
 
   - id: refuse.unknown_device
     tier: canned
