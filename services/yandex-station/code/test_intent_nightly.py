@@ -550,6 +550,31 @@ class BlockedGateTests(StoreFixture):
         self.assertIsNone(self.summary(out)["gate"])
         self.assert_blocked(out, "no back-test report")
 
+    def test_a_stale_tree_gets_the_report_only_brief_and_promotes_nothing(self):
+        with mock.patch.object(backtest, "source_commit", return_value="newer"):
+            self.write_corpus()                                   # the baseline was made by a newer tree
+        baseline = (self.reports / "latest.json").read_bytes()
+        with mock.patch.object(backtest, "source_commit", return_value="older"), mock.patch.object(backtest, "commits_behind", return_value=72):
+            out = self.prepare()
+        failures = nightly.gate_failures(self.summary(out))
+        self.assertEqual([f for f in failures if f.startswith(backtest.STALE_SOURCE)], [failures[-1]], failures)
+        brief = (out / "brief.md").read_text(encoding="utf-8")
+        self.assertIn("(stale checkout)", brief)
+        self.assertIn("72 commits behind", brief)
+        self.assertNotIn("review brainstorm", brief)
+        for landing in self.LANDING:
+            self.assertNotIn(landing, brief)
+        self.assertEqual((self.reports / "latest.json").read_bytes(), baseline)
+
+    def test_a_stale_tree_with_another_failed_rule_keeps_the_repair_brief(self):
+        with mock.patch.object(backtest, "source_commit", return_value="newer"):
+            self.write_corpus()
+        with mock.patch.object(backtest, "source_commit", return_value="older"), mock.patch.object(backtest, "commits_behind", return_value=3):
+            out = self.prepare(gate=UNREACHABLE_FLOOR)
+        brief = (out / "brief.md").read_text(encoding="utf-8")
+        self.assertIn("(gate blocked)", brief)
+        self.assertIn("real/all: coverage", brief)
+
     def test_a_green_gate_keeps_the_landing_path(self):
         brief = (self.prepare() / "brief.md").read_text(encoding="utf-8")
         self.assertIn("gh ship <PR> --task '#107'", brief)

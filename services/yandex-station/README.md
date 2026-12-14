@@ -214,7 +214,7 @@ directory the quasar containers mount read-only), through one client, `code/ha_c
   it never restarts a running unit (it names the ones to restart). `--check` exits 3
   on drift, `--plan` only prints it. A fresh machine gets it from the `aisis`
   module of the `.files` profile (clones this repository, runs the installer).
-- **Deployment worktree**: adapter, clip feed, dashboard, the STT gateway, the quasar LAN proxy, the failover watchdog and the pm bridge run their
+- **Deployment worktree**: adapter, clip feed, dashboard, the STT gateway, the quasar LAN proxy, the failover watchdog, the pm bridge and the intent nightly/morning loop run their
   code from `~/xp/aisis/.worktrees/deploy-main` (branch `deploy-main`), selected by the
   `deploy-worktree.conf` drop-ins in `systemd/<unit>.service.d/`; the shared
   primary checkout is not their code path. Create it once with

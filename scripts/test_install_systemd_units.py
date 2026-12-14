@@ -420,6 +420,15 @@ class InstallerTest(unittest.TestCase):
             "[Service]\nExecStart=\nExecStart=/usr/bin/python3 /home/u/.config/aisis/failover-exclude.py --env prod"
             " --exclude-component tls-voice --exclude-component dns-relay --exclude-component pm\n")
 
+    def test_the_intent_loop_runs_from_the_deploy_worktree(self):
+        """From the primary checkout, which lags behind main, the nightly measured an old grammar against a baseline made by a newer one."""
+        self.assertEqual(self.run_script().returncode, 0)
+        code = self.deploy_tree / "services/yandex-station/code"
+        for unit in ("aisis-intent-nightly.service", "aisis-intent-morning.service"):
+            merged = self.merged(unit)
+            self.assertEqual(merged["workdir"], str(code), unit)
+            self.assertEqual(len(merged["exec"]), 1, unit)
+
     def test_the_watchdog_runs_from_the_deploy_worktree(self):
         self.assertEqual(self.run_script().returncode, 0)
         unit = self.merged("aisis-failover.service")

@@ -267,6 +267,10 @@ baseline of another route, split definition or schema is `incompatible`: it fail
 version of how rows are scored: it is bumped with any scoring change, so an older baseline needs the owner's `--init-baseline REASON`, which accepts an
 incompatible baseline). No usable baseline
 is itself a failure with `--gate`; the first run of a route (or an explicit rebaseline) is `--init-baseline REASON`, recorded in the report.
+A report records `source.commit`, the HEAD of the tree it was measured from. When that commit is a strict ancestor of the baseline's (the tree lacks commits the
+baseline had), the gate adds `stale source: this tree is N commits behind …`: the «worse» rows are the missing commits, the fix is to update the checkout
+(never a grammar edit), and the run never promotes, even with no row worse. A baseline without a commit, a descendant, a diverged commit (a squash-merged
+branch) or an unknown one makes no claim. The nightly and morning units run from the deployment worktree (`deploy-worktree.conf` drop-ins) for the same reason.
 
 **The owner's rebaseline.** A corrected label, an edited row text or a renamed corpus file (row ids include the file name) turns the gate red
 for every later run, because a lost or relabelled row can never come back. The way out is the owner's explicit

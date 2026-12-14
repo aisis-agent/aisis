@@ -1046,6 +1046,53 @@ class BacktestTests(unittest.TestCase):
         other_route = backtest.build_report(self.grammar, rows, [], previous=base, route="grammar")
         self.assertTrue(any("baseline unusable" in f for f in other_route["gate"]["failures"]))
 
+    def test_a_tree_behind_the_baseline_is_named_stale_and_never_promotes_even_when_no_row_got_worse(self):
+        worse = loads(MINI.replace("(на|в)? {room}?", "(на|в)? {room}"))
+        rows = [self.hand("a", "включи свет"), self.hand("b", "громкость на пять", "VOLUME")]
+        with mock.patch.object(backtest, "source_commit", return_value="newer"):
+            base = backtest.build_report(self.grammar, rows, [])
+        self.assertEqual(base["source"], {"commit": "newer"})
+        with mock.patch.object(backtest, "source_commit", return_value="older"), mock.patch.object(backtest, "commits_behind", return_value=72) as behind:
+            stale = backtest.build_report(worse, rows, [], previous=base)
+            same_rows = backtest.build_report(self.grammar, rows, [], previous=base)
+        behind.assert_called_with("older", "newer")
+        self.assertTrue(any(f.endswith("got worse than in the previous report") for f in stale["gate"]["failures"]))
+        self.assertEqual(len([f for f in stale["gate"]["failures"] if f.startswith(backtest.STALE_SOURCE)]), 1)
+        self.assertIn("72 commits behind", stale["gate"]["failures"][-1])
+        self.assertEqual(same_rows["compare"]["regressed"], [])
+        self.assertEqual(len(same_rows["gate"]["failures"]), 1, same_rows["gate"])    # a green-looking run of an old tree still fails
+        self.assertTrue(same_rows["gate"]["failures"][0].startswith(backtest.STALE_SOURCE))
+
+    def test_a_baseline_without_a_commit_makes_no_stale_claim(self):
+        rows = [self.hand("a", "включи свет")]
+        base = backtest.build_report(self.grammar, rows, [])
+        del base["source"]                                                   # a report of the time before commits were recorded
+        with mock.patch.object(backtest, "source_commit", return_value="x"), mock.patch.object(backtest, "commits_behind") as behind:
+            report = backtest.build_report(self.grammar, rows, [], previous=base)
+        behind.assert_not_called()
+        self.assertTrue(report["gate"]["ok"], report["gate"])
+
+    def test_commits_behind_reads_real_git_ancestry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def in_tmp(*args):
+                done = subprocess.run(["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@t", *args], capture_output=True, text=True, check=False)
+                return done.stdout.strip() if done.returncode == 0 else None
+            in_tmp("init", "-q", "-b", "main")
+            in_tmp("commit", "-q", "--allow-empty", "-m", "one")
+            one = in_tmp("rev-parse", "HEAD")
+            for message in ("two", "three"):
+                in_tmp("commit", "-q", "--allow-empty", "-m", message)
+            three = in_tmp("rev-parse", "HEAD")
+            in_tmp("checkout", "-q", "-b", "side", one)
+            in_tmp("commit", "-q", "--allow-empty", "-m", "side")
+            side = in_tmp("rev-parse", "HEAD")
+            with mock.patch.object(backtest, "_git", side_effect=in_tmp):
+                self.assertEqual(backtest.commits_behind(one, three), 2)         # the measured tree lacks two commits of the baseline's
+                self.assertIsNone(backtest.commits_behind(three, one))           # newer than the baseline: the ratchet reads as always
+                self.assertIsNone(backtest.commits_behind(three, three))
+                self.assertIsNone(backtest.commits_behind(side, three))          # diverged (a squash-merged branch): no claim
+                self.assertIsNone(backtest.commits_behind("0" * 40, three))      # unknown to this repository
+
     def test_gate_without_a_baseline_fails_when_one_is_required(self):
         rows = [self.hand("a", "включи свет")]
         self.assertTrue(backtest.build_report(self.grammar, rows, [])["gate"]["ok"])

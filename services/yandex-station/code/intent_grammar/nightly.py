@@ -468,6 +468,17 @@ Tonight nothing is committed, pushed, put into a pull request or shipped, whatev
 5. Write the handoff file `{handoff}` as JSON: date, mode, gate_ok (false), pr (null), merged (false), proposal (what the patch changes, or why nothing),
    gates_blocked (the failed rules), hatch_requested (true/false), coverage numbers. Then stop. Finish within 3 hours."""
 
+STEPS_STALE = """The gate is red only because the night measured a stale tree. Failed rules (rule names and numbers only):
+{failures}
+
+The rows that «got worse» are commits this tree lacks, not a grammar defect: nothing here is yours to repair in the grammar, so there is no brainstorm and no patch.
+Tonight nothing is committed, pushed, put into a pull request or shipped.
+1. Check the cause: the tree the unit runs from (`git rev-parse HEAD` in `services/yandex-station/code`) against the commit that made the previous report. Never lower a floor,
+   never edit the corpus, never run `--init-baseline` (the owner's act), never look at held-out texts.
+2. Write `{out}/report.md` (aggregates only: the failed rules, how many commits behind, that no grammar change was made) and leave the worktree as it is.
+3. Write the handoff file `{handoff}` as JSON: date, mode, gate_ok (false), pr (null), merged (false), proposal (why nothing), gates_blocked (the failed rules),
+   hatch_requested (false), coverage numbers. Then stop."""
+
 HATCH_RULE = """Only a gate that is demonstrably broken (it refuses a state that is correct, and you can cite command and output): file a ticket (`task new`) with that
    evidence, append the request to `{out}/hatch-requests.md` and name it in the report. The owner decides hatches in the MORNING (the loop's `morning` step puts
    the file in front of them through the harness): during the night never set a `RIG_HATCH_REQUEST_*` variable, and the `require-review-before-commit` hatch is never an option at all."""
@@ -477,8 +488,13 @@ def render_brief(summary: dict[str, Any], out: Path, corpus_dir: Path) -> str:
     fields = {"date": summary["date"], "out": out, "corpus": corpus_dir, "latest": backtest.reports_dir() / "latest.json", "handoff": out / "handoff.json"}
     failures = gate_failures(summary)
     hatch = HATCH_RULE.format(**fields)
+    listed = "\n".join(f"- {line}" for line in failures)
+    if failures and any(line.startswith(backtest.STALE_SOURCE) for line in failures) and all(
+            line.startswith(backtest.STALE_SOURCE) or line.endswith("got worse than in the previous report") for line in failures):
+        return BRIEF.format(mode="stale checkout", steps=STEPS_STALE.format(failures=listed, **fields),
+                            job="The measured tree is older than the one that made the baseline, so tonight is a report with no repair and no landing.", **fields)
     if failures:
-        steps = STEPS_BLOCKED.format(failures="\n".join(f"- {line}" for line in failures), hatch=hatch, **fields)
+        steps = STEPS_BLOCKED.format(failures=listed, hatch=hatch, **fields)
         return BRIEF.format(mode="gate blocked", steps=steps, job="The gate is red, so tonight is a repair job with no landing.", **fields)
     steps = STEPS_LIVE.format(hatch=hatch, **fields)
     return BRIEF.format(mode="live", steps=steps, **fields, job="Propose grammar changes and land them through the normal merge path, with the same gates as any other change: "

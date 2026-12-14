@@ -42,6 +42,7 @@ import math
 import os
 import re
 import statistics
+import subprocess
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -64,6 +65,8 @@ SPLIT_SALT = f"aisis-intents-split-v{SPLIT_VERSION}|"
 REPORT_SCHEMA = 3
 GOOD_OUTCOMES = frozenset(("correct", "dropped", "brain_ok", "no_action"))
 COMPLETING_TIERS = ("execute", "query", "canned")
+# Prefix of the gate failure that names a stale tree: the loop reads it to brief «update the checkout», not «repair the grammar».
+STALE_SOURCE = "stale source"
 
 
 @dataclass(frozen=True)
@@ -543,6 +546,7 @@ def build_report(grammar: Grammar, rows: list[Row], manifest: list[dict[str, Any
         "grammar": {"sha256": grammar.sha256, "intents": len(grammar.intents),
                     "patterns": sum(len(i.patterns) for i in grammar.intents)},
         "corpus": manifest,
+        "source": {"commit": source_commit()},
         "splits": splits,
         "per_truth": per_truth(outcomes),
         "per_intent": per_intent(outcomes),
@@ -632,12 +636,41 @@ def compare(current: dict[str, Any], previous: dict[str, Any] | None) -> dict[st
     for row_id, before in previous["rows"].items():
         if row_id not in current["rows"]:
             lost[before["source"]] = lost.get(before["source"], 0) + 1
+    before_commit, now_commit = ((report.get("source") or {}).get("commit") for report in (previous, current))
+    behind = commits_behind(now_commit, before_commit) if before_commit and now_commit else None
     return {"previous_grammar": (previous.get("grammar") or {}).get("sha256"), "regressed": regressed,
-            "fixed": len(fixed), "lost_rows": lost, "relabelled": relabelled, "deltas": deltas}
+            "fixed": len(fixed), "lost_rows": lost, "relabelled": relabelled, "deltas": deltas, "behind": behind}
 
 
 def _delta(now: float | None, before: float | None) -> float | None:
     return None if now is None or before is None else round(now - before, 4)
+
+
+def _git(*args: str) -> str | None:
+    """`git <args>` in the tree this code runs from (its worktrees share one object store, so ancestry is answered offline);
+    None when git fails or is missing, the output otherwise."""
+    try:
+        done = subprocess.run(["git", "-C", str(Path(__file__).resolve().parent), *args], capture_output=True, text=True,
+                              timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def source_commit() -> str | None:
+    """The commit of the tree the grammar, the router and this code are read from; None outside a git checkout. A report records
+    it so that the next comparison can tell «the grammar got worse» from «this tree is older than the one that made the baseline»."""
+    return _git("rev-parse", "HEAD")
+
+
+def commits_behind(current: str, baseline: str) -> int | None:
+    """How many commits the baseline's tree has that `current` lacks, when `current` is a strict ancestor of `baseline`.
+    None for the same commit, a descendant, a diverged commit (a squash-merged branch never is an ancestor) or an unknown one:
+    those make no claim and the per-row ratchet reads as it always did."""
+    if current == baseline or _git("merge-base", "--is-ancestor", current, baseline) is None:
+        return None
+    behind = _git("rev-list", "--count", f"{current}..{baseline}")
+    return int(behind) if behind and behind.isdigit() and int(behind) > 0 else None
 
 
 def check_gate(report: dict[str, Any], grammar: Grammar) -> dict[str, Any]:
@@ -677,6 +710,11 @@ def check_gate(report: dict[str, Any], grammar: Grammar) -> dict[str, Any]:
             failures.append(f"baseline unusable: {compare_['incompatible']} (rebaseline explicitly, never by deleting latest.json)")
         if compare_["regressed"]:
             failures.append(f"{len(compare_['regressed'])} rows got worse than in the previous report")
+        if compare_.get("behind"):
+            # a run from an older tree has fewer patterns than the one that made the baseline: its «regressions» are the missing commits,
+            # and were it green it would promote a baseline that hides rows the newer tree handles
+            failures.append(f"{STALE_SOURCE}: this tree is {compare_['behind']} commits behind the one that made the previous report; "
+                            "update the checkout and measure again (the rows above are the missing commits, not a grammar defect)")
         rebaselined = baseline.get("rebaselined")   # the owner accepted the lost and relabelled rows of this run (`accept_rebaseline`)
         if compare_["lost_rows"] and not rebaselined:
             failures.append(f"{sum(compare_['lost_rows'].values())} rows of the previous report are gone from the corpus (rows are only added; "
