@@ -66,6 +66,62 @@ logged. Upstream error logging is disabled because error messages can contain re
 Successful HTTP requests from the target speaker are evidence it accepted the TLS chain; a
 listener or a curl using disabled certificate checks does not prove speaker compatibility.
 
+## Scoped DHCP for one speaker (router DHCP DNS keeps resetting)
+
+**Why.** The owner reports that the DNS value set in the router's DHCP settings is reset, so the
+speaker never receives the relay as DNS. The cause is unknown (router firmware or ISP
+provisioning are candidates; nothing has been captured). `router_control.py` already assumes
+such external changes can happen: rollback refuses to overwrite a later change.
+
+**How it works.** `scoped_dhcp.py` renders an owner-only dnsmasq config from the same private
+`config.json` (the `scoped_dhcp` block: `interface`, `gateway`, optional `prefix_length` and
+`lease_seconds`, default 7 days, floor 1 day). dnsmasq runs DHCP-only (`port=0`, the relay keeps
+port 53), binds the named interface, and ignores every client without a `dhcp-host` entry
+(`dhcp-ignore=tag:!known`). `dhcp-authoritative` is also set so that a DHCPREQUEST for an
+unknown lease (a rebooting client asking for its old address) is answered instead of silently
+dropped; the `known` ignore still limits every reply, ACK or NAK, to the target MAC. The single
+entry is the primary `target` MAC, pinned to its current
+IP, with DNS option `option:dns-server` = `bind_ip` and `option:router` (DHCP option 3) = `gateway`.
+The router and all other devices are untouched. **`gateway` must equal the real LAN router
+address**, otherwise the speaker loses its default route; `--check` compares it with the host's
+default route.
+
+```bash
+python3 network/scoped_dhcp.py --config /absolute/private/config.json --check   # read-only, prints all commands
+python3 network/scoped_dhcp.py --config /absolute/private/config.json --start   # owner, in a terminal (uses sudo)
+python3 network/scoped_dhcp.py --config /absolute/private/config.json --verify  # read-only
+python3 network/scoped_dhcp.py --config /absolute/private/config.json --stop    # rollback; or: sudo systemctl stop aisis-scoped-dhcp.service
+```
+
+`--check` validates the config, runs `dnsmasq --test`, confirms the address/interface/default
+route and that UDP 67 is free. `--start` and `--stop` refuse noninteractive execution. Each run
+writes a private log under `/tmp` and prints its path. The unit is `aisis-scoped-dhcp.service`;
+the distribution's `dnsmasq.service` is never used.
+
+**Verify.** `--verify` needs a `DHCPACK` for the speaker MAC in this server's journal (proves the
+lease came from this PC, not the router) and runs `probe_dns.py` against `bind_ip`. Getting the
+speaker to ask again is the hard part: a plain power cycle usually sends an INIT-REBOOT broadcast
+DHCPREQUEST for its old address, not a DISCOVER, and the router, which holds that lease, may
+answer first. The reliable way to force a fresh DISCOVER is the factory reset plus re-pair that
+the migration needs anyway (or making the speaker forget the Wi-Fi network). A power cycle is
+still worth trying first. Without a `DHCPACK` from the PC the setup is not working. The
+end-to-end result is untested.
+
+**Caveats.**
+- The router also answers DHCP. A client takes the first offer it hears, and renewals go to the
+  server that issued the lease. The speaker may still take the router's offer; then there is no
+  `DHCPACK` and the fallback is a separate Wi-Fi network for the speaker (not implemented here).
+- The speaker receives DNS from the PC only while the PC and its relay are on. If the PC is off,
+  the speaker has a dead DNS until its lease changes or the PC returns; a longer lease lengthens
+  that window, so choose `lease_seconds` accordingly. Stopping the service does not move the
+  speaker back either: it keeps its lease until expiry, a power cycle or a re-pair.
+- `bind_ip` must stay a stable address (see the reservation step below).
+- UNVERIFIED: TLS compatibility with the speaker, and whether the speaker honors DHCP-provided
+  DNS at all. The end-to-end behavior on the real speaker is UNTESTED; prove it (a `DHCPACK`
+  plus real speaker traffic reaching the relay) before calling it working.
+- The privileged start (systemd unit, capability and filesystem hardening) has not been executed
+  by the author; only config rendering, `dnsmasq --test` and the offline tests were run.
+
 ## Prepare router plans and backup
 
 Use the existing supported router-cli installation and credential store. These commands never
