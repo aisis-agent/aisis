@@ -24,6 +24,8 @@ BUNDLE = Path(__file__).parent / "intent_grammar" / "grammar" / "ru.json"
 SYSTEMD = Path(__file__).parent.parent / "systemd"
 NOW = 1_794_000_000.0
 UNREACHABLE_FLOOR = {"min_coverage": {"real/all": 1.01}}       # no corpus can hold it: the gate is red
+FRESH = nightly.Source(commit="a" * 40, origin_main="a" * 40, behind=0, fetched=True)
+STALE = nightly.Source(commit="b" * 40, origin_main="c" * 40, behind=54, fetched=True)
 
 
 def make_store(path, dialogs):
@@ -541,7 +543,7 @@ class BlockedGateTests(StoreFixture):
 class NightlyCommandTests(StoreFixture):
     """`nightly run` end to end with a fake launcher, a recording Telegram and a recording harness."""
 
-    def run_cli(self, *flags, gate=None, env=None, top=()):
+    def run_cli(self, *flags, gate=None, env=None, top=(), source=FRESH):
         self.write_corpus() if not self.corpus.exists() else None
         record = self.dir / "record"
         launcher = self.dir / "launcher"
@@ -551,12 +553,48 @@ class NightlyCommandTests(StoreFixture):
                 "--corpus", str(self.corpus), "--out", str(self.out), "--repo", str(self.dir), "--launcher", str(launcher), *flags]
         stdout, stderr = io.StringIO(), io.StringIO()
         with mock.patch.dict(os.environ, env or {}), mock.patch.object(nightly, "tg_note") as tg, \
+                mock.patch.object(nightly, "probe_source", return_value=source) as probe, \
                 contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             code = cli.main(argv)
-        return SimpleNamespace(code=code, stdout=stdout.getvalue(), stderr=stderr.getvalue(), tg=tg, record=record)
+        return SimpleNamespace(code=code, stdout=stdout.getvalue(), stderr=stderr.getvalue(), tg=tg, record=record, probe=probe)
 
     def test_status_before_any_run(self):
         self.assertEqual(cli.main(["nightly", "status", "--out", str(self.out)]), 1)
+
+    def test_a_checkout_behind_origin_main_is_refused_before_anything_is_written(self):
+        self.write_corpus()
+        corpus_before, reports_before = tree(self.corpus), tree(self.reports)
+        result = self.run_cli(source=STALE)
+        self.assertEqual(result.code, 2)
+        self.assertIn("54 commits behind origin/main", result.stderr)
+        self.assertFalse(self.out.exists())                                   # no working directory, no labelled row, nothing to brief
+        self.assertFalse(result.record.exists())                              # no session
+        self.assertEqual(tree(self.corpus), corpus_before)
+        self.assertEqual(tree(self.reports), reports_before)
+        result.tg.assert_called_once()
+        self.assertNotIn("гейт красный", result.tg.call_args.args[0])          # a stale source is no red gate
+        self.assertNotIn("BLOCKED", result.stderr)
+
+    def test_a_stale_checkout_is_refused_by_a_dry_run_too(self):
+        self.assertEqual(self.run_cli("--dry-run", source=STALE).code, 2)
+
+    def test_the_summary_records_the_source_and_the_brief_pins_it(self):
+        result = self.run_cli()
+        self.assertEqual(result.code, 0, result.stderr)
+        day = next(p for p in self.out.iterdir() if p.is_dir())
+        self.assertEqual(self.summary(day)["source"], {"commit": FRESH.commit, "origin_main": FRESH.origin_main, "behind": 0, "fetched": True})
+        self.assertIn(f"rig worktree create intent-nightly-{day.name} --from {FRESH.commit}", result.record.read_text(encoding="utf-8"))
+
+    def test_an_unknown_source_is_recorded_as_such_and_does_not_stop_the_night(self):
+        result = self.run_cli(source=None)
+        self.assertEqual(result.code, 0, result.stderr)
+        day = next(p for p in self.out.iterdir() if p.is_dir())
+        self.assertIsNone(self.summary(day)["source"])
+        self.assertNotIn("--from", result.record.read_text(encoding="utf-8"))
+
+    def test_only_a_live_run_fetches(self):
+        self.run_cli("--dry-run").probe.assert_called_once_with(fetch=False)
+        self.run_cli().probe.assert_called_once_with(fetch=True)
 
     def test_run_launches_the_live_brief(self):
         result = self.run_cli()
@@ -740,6 +778,52 @@ class MorningTests(unittest.TestCase):
         argv = run.call_args.args[0]
         self.assertEqual(argv[:3], ["harness", "tasks", "new"])
         self.assertIn("--title", argv)
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "init.defaultBranch=main", *args],
+                          cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+class ProbeSourceTests(unittest.TestCase):
+    """The checkout the loop measures, against real temporary repositories."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.origin, self.clone = root / "origin", root / "clone"
+        self.origin.mkdir()
+        git(self.origin, "init", "-q")
+        git(self.origin, "commit", "-q", "--allow-empty", "-m", "one")
+        git(root, "clone", "-q", str(self.origin), str(self.clone))
+
+    def test_a_current_checkout_is_not_behind(self):
+        source = nightly.probe_source(self.clone)
+        self.assertEqual((source.behind, source.fetched), (0, True))
+        self.assertEqual(source.commit, source.origin_main)
+
+    def test_a_checkout_the_origin_moved_past_is_behind_after_the_fetch_only(self):
+        git(self.origin, "commit", "-q", "--allow-empty", "-m", "two")
+        git(self.origin, "commit", "-q", "--allow-empty", "-m", "three")
+        offline = nightly.probe_source(self.clone, fetch=False)
+        self.assertEqual((offline.behind, offline.fetched), (0, False))      # the tracking ref is as old as the checkout: freshness is flagged, not assumed
+        online = nightly.probe_source(self.clone)
+        self.assertEqual((online.behind, online.fetched), (2, True))
+        self.assertEqual(online.commit, git(self.clone, "rev-parse", "HEAD"))
+
+    def test_a_checkout_ahead_of_origin_main_is_not_behind(self):
+        git(self.clone, "commit", "-q", "--allow-empty", "-m", "local")
+        self.assertEqual(nightly.probe_source(self.clone).behind, 0)
+
+    def test_a_failed_fetch_keeps_the_known_state_and_says_so(self):
+        git(self.clone, "remote", "set-url", "origin", str(self.origin / "missing"))
+        source = nightly.probe_source(self.clone)
+        self.assertEqual((source.behind, source.fetched), (0, False))
+
+    def test_a_directory_that_is_no_checkout_has_no_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(nightly.probe_source(Path(tmp)))
 
 
 class UnitTests(unittest.TestCase):

@@ -33,6 +33,7 @@ from .grammar import Grammar, Intent, load
 from .normalize import Normalised
 
 DEFAULT_BUNDLE = Path(__file__).parent / "grammar" / "ru.json"
+CODE_DIR = Path(__file__).resolve().parent.parent       # the checkout the loop imports its grammar, route and gate from
 DEFAULT_DB = "~/.local/share/aisis/dialogs.sqlite3"
 DEFAULT_OUT = "~/.local/share/aisis/intent-nightly"
 LAUNCHER = "~/.agents/skills/rig-detached-omp/rig-detached-omp"
@@ -52,6 +53,49 @@ _LAYER_NAME = {"fast": "L1", "brain": "BRAIN", "none": "NONE"}      # the corpus
 
 class NightlyError(Exception):
     """A condition the owner has to see: the message never carries an utterance or a key."""
+
+
+@dataclass(frozen=True)
+class Source:
+    """Which code the night measured: its commit, and how far origin/main had moved past it."""
+    commit: str
+    origin_main: str
+    behind: int          # commits on origin/main that the measured checkout lacks
+    fetched: bool        # False: origin/main is as old as the last fetch, not as of tonight
+
+    def as_summary(self) -> dict[str, Any]:
+        return {"commit": self.commit, "origin_main": self.origin_main, "behind": self.behind, "fetched": self.fetched}
+
+
+def _git(repo: Path, *args: str) -> str | None:
+    try:
+        done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=30, check=False,
+                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def probe_source(repo: Path = CODE_DIR, *, fetch: bool = True) -> Source | None:
+    """The measured checkout against origin/main; None when that cannot be told (no git, no origin/main).
+
+    The fetch is best effort (a night at boot runs before the network is up): a failed one is reported as `fetched=False`, never as fresh."""
+    commit = _git(repo, "rev-parse", "HEAD")
+    fetched = fetch and _git(repo, "fetch", "--quiet", "origin", "main") is not None
+    origin_main = _git(repo, "rev-parse", "origin/main")
+    behind = _git(repo, "rev-list", "--count", "HEAD..origin/main")
+    if commit is None or origin_main is None or behind is None:
+        return None
+    return Source(commit=commit, origin_main=origin_main, behind=int(behind), fetched=fetched)
+
+
+def check_source(source: Source | None) -> None:
+    """Refuse a checkout that lags origin/main. It carries an older grammar, route and gate than the promoted baseline, so every row
+    it reads differently would be reported as a regression of main, and a passing run would promote an older state as the baseline.
+    This is no red gate: it runs before the night writes anything (corpus rows, labels, working directory) and starts no session."""
+    if source is not None and source.behind:
+        raise NightlyError(f"the measured checkout ({source.commit[:10]}) is {source.behind} commit{'s' if source.behind != 1 else ''} behind origin/main "
+                           f"({source.origin_main[:10]}): fast-forward it before the night measures; nothing was prepared")
 
 
 @dataclass(frozen=True)
@@ -289,7 +333,7 @@ def grow_corpus(corpus_dir: Path, candidates: list[Labelled], *, dry_run: bool =
 
 def prepare(*, grammar_path: str | Path | None, corpus: str | None, db: str, hours: float, out_root: str,
             label: Callable[[str, dict[str, str]], tuple[str, float] | None] | None = None,
-            now: float | None = None, dry_run: bool = False) -> Path:
+            now: float | None = None, dry_run: bool = False, source: Source | None = None) -> Path:
     """Write the day's private working directory and return it. `label(text, intents)` is the optional Jev step.
 
     `dry_run` leaves the world as it was apart from the working directory: no corpus row, no baseline promotion, no
@@ -359,6 +403,7 @@ def prepare(*, grammar_path: str | Path | None, corpus: str | None, db: str, hou
 
     summary: dict[str, Any] = {
         "date": day, "dry_run": dry_run, "window_hours": hours, "grammar_sha256": grammar.sha256,
+        "source": None if source is None else source.as_summary(),
         "utterances": len(heard), "by_layer": dict(by_layer),
         "grammar_would_answer_now": len(answered_now), "open": len(open_items), "clusters": len(clusters), "held_out_withheld": withheld,
         "answered_without_model_share": round((by_layer["fast"] + len(answered_now)) / len(heard), 4) if heard else None,
@@ -405,7 +450,7 @@ def gate_failures(summary: dict[str, Any]) -> list[str]:
 BRIEF = """# Nightly intent loop {date} ({mode})
 
 You maintain the intent grammar of the AISIS voice speaker (ticket #107). Today's measurements are ready. {job}
-Work only in your own worktree: `rig worktree create intent-nightly-{date}` from the aisis repository, then `cd` into it.
+Work only in your own worktree: `rig worktree create intent-nightly-{date}{base}` from the aisis repository, then `cd` into it.
 Never edit the main checkout, never print or log secrets (`.env`, any key), and never put a household utterance into git, a PR, an issue
 or a Telegram message: aggregates, intent ids and phrases you invent yourself only.
 
@@ -469,7 +514,9 @@ HATCH_RULE = """Only a gate that is demonstrably broken (it refuses a state that
 
 
 def render_brief(summary: dict[str, Any], out: Path, corpus_dir: Path) -> str:
-    fields = {"date": summary["date"], "out": out, "corpus": corpus_dir, "latest": backtest.reports_dir() / "latest.json", "handoff": out / "handoff.json"}
+    source = summary.get("source")
+    fields = {"date": summary["date"], "out": out, "corpus": corpus_dir, "latest": backtest.reports_dir() / "latest.json", "handoff": out / "handoff.json",
+              "base": f" --from {source['commit']}" if source else ""}       # the worktree starts where the night measured, never on a stale local main
     failures = gate_failures(summary)
     hatch = HATCH_RULE.format(**fields)
     if failures:

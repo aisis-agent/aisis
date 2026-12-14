@@ -301,6 +301,11 @@ python3 -m intent_grammar nightly label "<phrase>" <TRUTH>                    # 
 
 Every night at 03:30 (`systemd/aisis-intent-nightly.timer`, `Persistent=true` so a missed night runs at the next boot; `systemd/aisis-intent-nightly.service` runs `nightly run`):
 
+0. **Source check.** The loop imports its grammar, route and gate from the checkout it runs in (the unit's `WorkingDirectory`). It runs `git fetch origin main` (best effort; a failed fetch is a warning, `--dry-run` never fetches) and
+   refuses to start when that checkout is behind `origin/main`: such a night would report every row the newer grammar reads differently as «N rows got worse» and a passing one would promote an older state as the baseline.
+   The refusal comes before Jev, corpus growth and the working directory, so it writes nothing, starts no session and is not a red gate (exit 2, one Telegram line, the reason in the journal).
+   The summary records `source` (commit, `origin_main`, `behind`, `fetched`), and the brief tells the session to start its worktree at that commit (`rig worktree create … --from <commit>`).
+   Fix a refusal by fast-forwarding the checkout the unit runs in (`git merge --ff-only origin/main`). Not checked yet (ticket): a dirty tree, a baseline written by another commit, a dedicated measurement worktree.
 1. **Extract** the last 24 h of spoken utterances from the dialog store with the layer that answered each (quasar fast layer / brain / nothing).
 2. **Grow the corpus** (see below), then **measure**: the production route over the labelled corpora with the previous promoted report as baseline (`--route combined`,
    the grammar's `gate:` with the held-out ratchet `gate.holdout`, the emergency safety set `gate.safety`, and the reported 90 % `gate.goal`). The report is written to the

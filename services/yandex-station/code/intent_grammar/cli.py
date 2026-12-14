@@ -206,6 +206,10 @@ def _nightly(args: argparse.Namespace) -> int:
             print(f"WARNING: the harness did not take the hatch requests of {', '.join(result['failed'])}; asked again next morning", file=sys.stderr)
             return 1
         return 0
+    source = nightly.probe_source(fetch=not args.dry_run)
+    nightly.check_source(source)                   # before Jev, corpus growth and the working directory: a stale checkout writes nothing
+    if source is not None and not args.dry_run and not source.fetched:
+        print("WARNING: git fetch origin main failed; the freshness of the measured checkout is as of the last successful fetch", file=sys.stderr)
     label = None
     if args.jev:
         key = os.environ.get("VERCEL_JEV_KEY")
@@ -214,7 +218,7 @@ def _nightly(args: argparse.Namespace) -> int:
                                        "(~/.config/aisis/intent-nightly.env) or drop --jev; nothing was prepared")
         label = nightly.jev_labeller(key)
     out = nightly.prepare(grammar_path=args.grammar, corpus=args.corpus, db=args.db, hours=args.hours, out_root=args.out, label=label,
-                          dry_run=args.dry_run)
+                          dry_run=args.dry_run, source=source)
     summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
     growth = summary["corpus_growth"]
     failures = nightly.gate_failures(summary)
