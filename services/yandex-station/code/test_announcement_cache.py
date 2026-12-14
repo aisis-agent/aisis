@@ -148,7 +148,7 @@ class CacheTests(unittest.TestCase):
 
     def test_import_source_rejects_all_userinfo_before_any_request(self):
         module = load_module()
-        for source in ("http://:secret@ha.local", "https://user@ha.local", "http://@ha.local"):
+        for source in ("http://:secret@ha.example.com", "https://user@ha.example.com", "http://@ha.example.com"):
             with self.subTest(source=source), patch.object(module, "urlopen") as fetch:
                 with self.assertRaises(module.CacheValidationError):
                     module.import_manifest(source)

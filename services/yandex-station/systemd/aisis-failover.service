@@ -5,6 +5,7 @@ After=network-online.target docker.service
 [Service]
 Type=simple
 Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=%h/.config/aisis/addresses.env
 ExecStart=/usr/bin/python3 %h/xp/aisis/services/yandex-station/bluegreen/failover.py --env prod
 Restart=always
 RestartSec=2

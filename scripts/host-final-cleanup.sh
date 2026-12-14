@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Final odroid cleanup after the voice experiment wind-down (Refs #74).
-# Run ON the odroid as user ultra. Dry-run by default; pass --apply to delete.
+# Final cleanup of the HA host after the voice experiment wind-down (Refs #74).
+# Run ON the HA host as user ultra. Dry-run by default; pass --apply to delete.
 # Idempotent: every step checks that its target exists first. No secrets.
 set -u
 
