@@ -161,7 +161,7 @@ class Stage(unittest.IsolatedAsyncioTestCase):
             patches.enter_context(patch.object(gateway, "publish_hypotheses", spy_publish))
             patches.enter_context(patch.object(web.WebSocketResponse, "send_json", spy_send))
             if speaker:
-                patches.enter_context(patch.object(gateway, "speaker_settings", lambda: {"mode": "enforce"}))
+                patches.enter_context(patch.object(gateway, "speaker_settings", lambda: {"mode": "shadow"}))
                 patches.enter_context(patch.object(gateway, "speaker_record", lambda *args: None))
             async with TestClient(TestServer(gateway.app())) as client:
                 reply, received_at = await self.talk(client, script, headers)
@@ -383,31 +383,17 @@ class Rejected(Stage):
 
 
 class Foreign(Stage):
-    """With speaker enforcement on, a foreign voice gets the empty `foreign_voice` final: nothing about its words may reach the adapter."""
+    """A voice that matches no enrollment is served like any guest, whatever the speaker mode says (spec 140): its words reach the adapter."""
     FOREIGN = {"score": 0.12, "best": None, "verdict": "foreign", "ms": 1.0, "dur": 1.0, "model": "test"}
     OWNER = {**FOREIGN, "score": 0.9, "verdict": "owner"}
-    REJECTED = {"text": "", "end_of_utt": True, "rejected": "foreign_voice", "score": 0.12}
 
-    async def test_a_slow_opinion_about_a_foreign_voice_is_kept_with_the_clip_but_never_published(self):
+    async def test_a_foreign_voice_gets_its_words_and_its_opinion_published(self):
         second = self.second(lambda worker: setattr(worker, "delay", 0.6), AISIS_HYP_WAIT_MS="150")
         out = await self.play([CONFUSABLE], second=second, speaker=self.FOREIGN)
-        self.assertEqual(self.replies(out), [self.REJECTED])
-        self.assertEqual(self.posts, [])
-        ((clip_id, _, _),) = self.clip_rows()
-        self.assertIsNotNone(voiceclips.hypotheses_of(self.db, clip_id))
+        self.assertEqual(self.replies(out), [{"text": CONFUSABLE, "end_of_utt": True}])
+        self.assertEqual([post["body"]["text"] for post in self.posts], [CONFUSABLE])
 
-    async def test_a_fast_opinion_about_a_foreign_voice_is_not_published_either(self):
-        out = await self.play([CONFUSABLE], second=self.second(), speaker=self.FOREIGN)
-        self.assertEqual((self.replies(out), self.posts), ([self.REJECTED], []))
-        ((clip_id, _, _),) = self.clip_rows()
-        self.assertIsNotNone(voiceclips.hypotheses_of(self.db, clip_id))
-
-    async def test_the_final_of_a_foreign_voice_does_not_wait_for_the_opinion(self):
-        second = self.second(lambda worker: setattr(worker, "delay", 1.0), AISIS_HYP_WAIT_MS="2000")
-        out = await self.play([CONFUSABLE], second=second, speaker=self.FOREIGN)
-        self.assertLess(out["messages"][0][1] - out["whisper_at"], 0.7)
-
-    async def test_the_owner_is_still_published_late_with_enforcement_on(self):
+    async def test_the_owner_is_served_the_same_way(self):
         second = self.second(lambda worker: setattr(worker, "delay", 0.6), AISIS_HYP_WAIT_MS="150")
         out = await self.play([CONFUSABLE], second=second, speaker=self.OWNER)
         self.assertEqual(self.replies(out), [{"text": CONFUSABLE, "end_of_utt": True}])
