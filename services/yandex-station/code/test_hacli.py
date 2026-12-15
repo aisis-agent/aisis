@@ -8,6 +8,7 @@ Assistant now gets an honest «no answer» (504) inside the budget, never a queu
 verification scenarios).
 """
 import http.client
+import io
 import json
 import os
 import socket
@@ -16,7 +17,9 @@ import threading
 import time
 import unittest
 import unittest.mock
+import urllib.response
 from http.server import ThreadingHTTPServer
+from pathlib import Path
 
 _TMP = tempfile.TemporaryDirectory()
 os.environ.setdefault("AISIS_HACLI_HA_URL", "http://127.0.0.1:1")
@@ -107,6 +110,74 @@ class ServiceCallWhileHaHangs(unittest.TestCase):
     def test_client_timeout_stays_below_the_quasar_fetch_timeout(self):
         self.assertLess(hacli.CLIENT_TIMEOUT_S, QUASAR_FETCH_TIMEOUT_S)
         self.assertLess(hacli.CALL_BUDGET_S, QUASAR_FETCH_TIMEOUT_S)
+
+
+class RefreshCadence(unittest.TestCase):
+    def probe_times(self, *, refuses_connections=False, request_during_wait=False):
+        class ProbesComplete(Exception):
+            pass
+
+        now = 0.0
+        attempts = []
+        waits = 0
+        wake = threading.Event()
+
+        def open_home_assistant(request, *args, **kwargs):
+            if request.selector == "/api/states":
+                attempts.append(now)
+            if refuses_connections:
+                raise ConnectionRefusedError
+            return urllib.response.addinfourl(io.BytesIO(b"[]"), {}, request.full_url, 200)
+
+        # Advance virtual time only when the real event would block.
+        def wait_for_refresh(timeout):
+            nonlocal now, waits, refuses_connections
+            waits += 1
+            if waits == 3:
+                raise ProbesComplete
+            if waits == 1 and request_during_wait:
+                now += 1.0
+                timeout -= 1.0
+                refuses_connections = True
+                self.request_config()
+            if wake.is_set():
+                return True
+            now += timeout
+            return False
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                unittest.mock.patch.multiple(
+                    hacli, HA_URL="http://127.0.0.1:1", HA_TOKEN=None,
+                    CACHE_FILE=Path(tmp, "cache.json"),
+                    JOURNAL=hacli.ha_action_log.Journal(Path(tmp, "journal.jsonl"), stream=io.StringIO()),
+                    _avail=hacli.Availability(), _queue=[], _wake=wake,
+                ),
+                unittest.mock.patch("urllib.request.urlopen", new=open_home_assistant),
+                unittest.mock.patch.object(wake, "wait", new=wait_for_refresh),
+                self.assertRaises(ProbesComplete),
+            ):
+                hacli.refresh_loop()
+        return attempts
+
+    def request_config(self):
+        client, peer = socket.socketpair()
+        with client, peer:
+            client.sendall(b"GET /api/config HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            hacli.Handler(peer, ("127.0.0.1", 0), None)
+            with http.client.HTTPResponse(client) as response:
+                response.begin()
+                self.assertEqual(response.status, 503)
+                self.assertEqual(json.load(response), {"error": "refused"})
+
+    def test_refused_background_probes_wait_between_attempts(self):
+        self.assertEqual(self.probe_times(refuses_connections=True), [0.0, 3.0, 6.0])
+
+    def test_successful_background_probes_use_the_up_interval(self):
+        self.assertEqual(self.probe_times(), [0.0, 30.0, 60.0])
+
+    def test_unanswered_inbound_request_interrupts_the_refresh_wait(self):
+        self.assertEqual(self.probe_times(request_during_wait=True), [0.0, 1.0, 4.0])
 
 
 if __name__ == "__main__":
