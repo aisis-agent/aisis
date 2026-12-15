@@ -296,13 +296,13 @@ class Availability:
 _avail = Availability()
 
 
-def observe(reply: Reply) -> None:
-    """Every answer (or silence) of Home Assistant to any request teaches ha-cli how it is doing."""
+def observe(reply: Reply, *, wake_refresh: bool = True) -> None:
+    """Record Home Assistant's response (or silence); a periodic probe must not wake its own loop."""
     with _lock:
         records = _avail.note(reply, time.time())
     for record in records:
         JOURNAL.write(record)
-    if not reply.answered:
+    if wake_refresh and not reply.answered:
         _wake.set()
 
 
@@ -684,7 +684,7 @@ def probe_once() -> None:
             tmp = CACHE_FILE.with_suffix('.json.tmp')
             tmp.write_text(json.dumps(cache, ensure_ascii=False))
             tmp.replace(CACHE_FILE)
-    observe(reply)
+    observe(reply, wake_refresh=False)
     pending: list[tuple[str, dict | None, str]] = []
     with _lock:
         if reply.status == 200 and _queue:
