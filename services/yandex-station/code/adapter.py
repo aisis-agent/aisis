@@ -48,6 +48,7 @@ import uniproxy_tts
 import utterance_trace
 import voice_skills
 import voice_vocab
+import weighing
 
 # Local instant-arithmetic tool (fin-bot calculator port): pure-math turns
 # are answered without the browser roundtrip.
@@ -183,6 +184,8 @@ class Adapter:
         self.intent_mode = self.env.get("AISIS_INTENT_GRAMMAR", "on").lower()
         # The repair dialog (correction.py, #182): AISIS_CORRECTION=off|shadow|on, default off. shadow decides and traces, never speaks.
         self.correction_mode = self.env.get("AISIS_CORRECTION", "off").lower()
+        # The weighing layer (weighing.py, #277): AISIS_INFORM=off|shadow|on, default off. shadow weighs and traces, never speaks; it needs the engine's evidence.
+        self.inform_mode = self.env.get("AISIS_INFORM", "off").lower()
         # The latest recognition evidence of the STT gateway's second recogniser (POST /asr/hypotheses), 15 s: the repair dialog's only source.
         self.hypotheses = hypothesis_store.HypothesisStore()
         self.intents: intent_route.IntentRouter | None = None
@@ -269,6 +272,7 @@ class Adapter:
                                          hypotheses=self.hypotheses,
                                          status_bare="on" if self.env.get("AISIS_STATUS_BARE", "shadow").lower() == "on" else "shadow",
                                          correction_mode=self.correction_mode if self.correction_mode in ("shadow", "on") else "off",
+                                         inform_mode=self.inform_mode if self.inform_mode in weighing.MODES else "off",
                                          extra_dict_mode=extra_dict.parse_mode(self.env.get("AISIS_EXTRA_DICT")),
                                          clarify_mode="off" if self.env.get("AISIS_CLARIFY", "on").lower() == "off" else "on",
                                          home=clarify.HaHome(self._ha_get_json, self._ha_post_json) if ha is not None else None)
@@ -442,6 +446,7 @@ class Adapter:
                                "routes": dict(self.intents.stats) if self.intents else {}},
             "hypotheses": self.hypotheses.stats(),
             "correction": {"mode": self.correction_mode, "active": self.intents is not None and self.intents.correction is not None},
+            "inform": {"mode": self.inform_mode},
             "jev": {"mode": self.jev_mode, "active": self.jev is not None,
                 "acting": self.jev is not None and self.jev_mode == "on" and self.jev_settings.acts,
                 "threshold": self.jev_settings.threshold, "refuse": self.jev_settings.refuse,
