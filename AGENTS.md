@@ -26,6 +26,7 @@ Inside `services/yandex-station/`:
 CI (`.github/workflows/ci.yml`) is the source of truth for what must pass; the commands below are examples, the complete module
 lists are in the workflow steps. Run from the repository root unless noted:
 
+- A fresh worktree has no Python dependencies: run `scripts/bootstrap-venv.sh` once (creates the hash-pinned `.venv`, idempotent).
 - `python3 scripts/check_contracts.py` and `python3 -m unittest discover -s scripts -p "test_*.py"` check the repository contracts.
 - In `services/yandex-station/code/` run the adapter tests with the speaker's virtual environment, which works for every module and is
   required by the gateway ones (`test_stt_*`, they need `aiohttp`):

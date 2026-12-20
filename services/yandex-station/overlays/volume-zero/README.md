@@ -1,6 +1,6 @@
 # Restore a silent speaker after remote announcements
 
-Refs https://github.com/alex-mextner/aisis/issues/168.
+Refs https://github.com/aisis-agent/aisis/issues/168.
 The dependent Home Assistant guard change is tracked at
 https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/issues/78.
 
@@ -60,7 +60,7 @@ module initialization are substituted. No server or device is contacted.
 
 The baseline was reproduced on GitHub-hosted CI at commit
 `71bdc0d861b04333dc940f7463673b5e65c453fa`:
-https://github.com/alex-mextner/aisis/actions/runs/44406296656/job/135162302188.
+https://github.com/aisis-agent/aisis/actions/runs/44406296656/job/135162302188.
 After a successful level-five control, it observed the real Zod `too_small`
 error for `volume` with minimum 1, then failed exactly at
 `integer zero must produce a volume directive`.

@@ -1,6 +1,6 @@
 # Jev as the speaker's route classifier: live benchmark and where it is used
 
-Ticket: alex-mextner/aisis#107 (audit §7, owner ask «Jev everywhere it can speed things up»). Date: 2026-11-16. Code: `services/yandex-station/code/jev.py`
+Ticket: aisis-agent/aisis#107 (audit §7, owner ask «Jev everywhere it can speed things up»). Date: 2026-11-16. Code: `services/yandex-station/code/jev.py`
 (client, `RouteDecisionProvider`, breaker, nightly helper), `bench_jev.py` (this benchmark), the wiring in `adapter.py`. Contract: `docs/architecture/contracts.md`
 `RouteDecisionProvider`; spec 040 («Jev is optional; loss of Jev never blocks the static/deterministic fallback»).
 

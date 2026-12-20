@@ -25,7 +25,7 @@ x-quasar-env: &quasar-env
   # storage/types.ts); a UTC container made the speaker clock 1 h behind in Belgrade.
   TZ: ${AISIS_TZ:-Europe/Belgrade}
   GLAGOL_JWT_KEY: ${GLAGOL_JWT_KEY:?set persistent private key}
-  TTS_OPENAI_API_KEY: ${TTS_OPENAI_API_KEY:-local-loopback}
+  TTS_OPENAI_API_KEY: ${AISIS_ADAPTER_TOKEN:-${TTS_OPENAI_API_KEY:-local-loopback}}
   TTS_OPENAI_MODEL: bracho
   TTS_OPENAI_VOICE: Брачо
   TTS_OPENAI_SPEED: "1"
@@ -34,7 +34,7 @@ x-prod-env: &prod-env
   <<: *quasar-env
   STT_GIGAAM_URL: ${STT_GIGAAM_URL:?set local streaming STT endpoint}
   POSTGRES_URL: "postgres://quasar:${POSTGRES_PASSWORD:?set in private env}@127.0.0.1:31119/quasar"
-  PROCESSOR_BASIC_URL: "http://127.0.0.1:31117/processor"
+  PROCESSOR_BASIC_URL: "http://127.0.0.1:31117/processor?token=${AISIS_ADAPTER_TOKEN:-}"
   TTS_OPENAI_BASE_URL: "http://127.0.0.1:31117/v1"
   # Smart home: the layer reads Home Assistant's address and credential from the dashboard's connection store, mounted
   # read-only at /run/aisis-ha (see the prod colors' volumes); no hand-typed URL or token, no proxy. The mount directory is created
@@ -54,6 +54,8 @@ x-prod-env: &prod-env
   # Compose reads runtime.env only for interpolation: every admission setting has to be forwarded explicitly.
   AISIS_ADMISSION: ${AISIS_ADMISSION:-enforce}
   AISIS_EDGE_TOKEN: ${AISIS_EDGE_TOKEN:-}
+  # The adapter bearer the grammar hook and the other adapter callers in the container send (runtime.env, same value as the adapter's).
+  AISIS_ADAPTER_TOKEN: ${AISIS_ADAPTER_TOKEN:-}
 
 # Stage never reaches the real adapter, STT or Home Assistant: processor, TTS,
 # music and STT point at loopback ports nobody listens on, Home Assistant is not configured at all (no connection store is
@@ -137,6 +139,10 @@ services:
     container_name: aisis-quasar-stage-blue
     image: ${STAGE_IMG_BLUE:?run bgctl.py init}
     profiles: [stage]
+    # #256: measured cgroup peak about 3 GiB; stage carries the limits for a day first, prod follows after the 24 h measurement.
+    mem_limit: 4g
+    mem_reservation: 2g
+    memswap_limit: 4g
     environment: {<<: *stage-env, PORT: "31515", API_PORT: "31516", FUNCTION_STATE_SERVER_PORT: "31514"}
     healthcheck:
       test: [CMD, node, -e, "fetch('http://127.0.0.1:31516/devices').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
@@ -150,6 +156,10 @@ services:
     container_name: aisis-quasar-stage-green
     image: ${STAGE_IMG_GREEN:?run bgctl.py init}
     profiles: [stage]
+    # #256: measured cgroup peak about 3 GiB; stage carries the limits for a day first, prod follows after the 24 h measurement.
+    mem_limit: 4g
+    mem_reservation: 2g
+    memswap_limit: 4g
     environment: {<<: *stage-env, PORT: "31615", API_PORT: "31616", FUNCTION_STATE_SERVER_PORT: "31614"}
     healthcheck:
       test: [CMD, node, -e, "fetch('http://127.0.0.1:31616/devices').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]

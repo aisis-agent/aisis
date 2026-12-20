@@ -22,7 +22,7 @@ from urllib.parse import quote
 DEFAULT_PORT = 8781
 CACHE_S = 600
 MISS_S = 60
-GITHUB_BLOB = "https://github.com/alex-mextner/aisis/blob/main/services/yandex-station/code/intent_grammar/grammar/ru.yaml"
+GITHUB_BLOB = "https://github.com/aisis-agent/aisis/blob/main/services/yandex-station/code/intent_grammar/grammar/ru.yaml"
 DIALOG_ID = re.compile(r"^[0-9a-zA-Z._-]{1,80}$")
 
 _cache: tuple[float, str | None] | None = None

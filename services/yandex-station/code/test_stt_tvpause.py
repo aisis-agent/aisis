@@ -50,7 +50,7 @@ class ActivationReachesTheTvPause(unittest.TestCase):
         return tv.stations
 
     def test_the_station_header_is_handed_over(self):
-        self.assertEqual(self.open_turn(headers={"x-aisis-station": "M00ZRW3008RAJG"}), ["M00ZRW3008RAJG"])
+        self.assertEqual(self.open_turn(headers={"x-aisis-station": "TEST0STATION01"}), ["TEST0STATION01"])
 
     def test_the_station_query_is_handed_over(self):
         self.assertEqual(self.open_turn(query="?station=M10DST310HXNPK"), ["M10DST310HXNPK"])

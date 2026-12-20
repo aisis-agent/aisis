@@ -1,6 +1,6 @@
 # Fast LLM tier and safe routing for the voice speaker
 
-Ticket: alex-mextner/aisis#88 (relates to #37, response latency). Research date: 2026-11-15. Owner ask: how to get ~1000 tok/s, find a provider with similar speed, and make sure the fast model never answers hard questions or fact lookups. **Amendment (owner review of PR #91):** the first draft sent weather and other tool-answerable lookups to the strong brain. That was wrong; the router has three routes and tool-answerable questions never reach an LLM (§6).
+Ticket: aisis-agent/aisis#88 (relates to #37, response latency). Research date: 2026-11-15. Owner ask: how to get ~1000 tok/s, find a provider with similar speed, and make sure the fast model never answers hard questions or fact lookups. **Amendment (owner review of PR #91):** the first draft sent weather and other tool-answerable lookups to the strong brain. That was wrong; the router has three routes and tool-answerable questions never reach an LLM (§6).
 
 Labels used for every number: **[AA]** independent measurement by Artificial Analysis (median, 10k-token input, quoted through a third-party page), **[OR]** OpenRouter live-traffic median, **[vendor]** the provider's own claim, **[here]** measured from the speaker host during this research, **[INFERENCE]** my reasoning, not observed.
 

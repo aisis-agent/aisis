@@ -6,6 +6,7 @@
 #                                         enable each unit that has an [Install] section, start the ones not running
 #   install-systemd-units.sh --no-start   install and enable, but never start a unit (--check still reports a stopped one)
 #   install-systemd-units.sh --plan       read-only: what a run would do (exit 0)
+#   install-systemd-units.sh --only UNIT limit --plan/--check/install to UNIT and its drop-ins (repeatable), e.g. --only aisis-station-stt.service
 #   install-systemd-units.sh --check      read-only: exit 0 = installed, enabled and running, 3 = drift (one line each)
 #
 # Exit codes: 0 ok, 3 drift (--check; an enabled unit that is not running counts), 10 needs a manual step (no user systemd session, or a unit that did not start:
@@ -25,15 +26,20 @@ set -euo pipefail
 
 mode=install
 start=1
+only=()
+want_only=0
 for arg in "$@"; do
+  if [ "$want_only" -eq 1 ]; then only+=("$arg"); want_only=0; continue; fi
   case "$arg" in
+    --only) want_only=1 ;;
     --check) mode=check ;;
     --plan) mode=plan ;;
     --no-start) start=0 ;;
-    -h|--help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    *) echo "usage: $0 [--plan|--check|--no-start]" >&2; exit 2 ;;
+    -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "usage: $0 [--plan|--check|--no-start] [--only UNIT]..." >&2; exit 2 ;;
   esac
 done
+[ "$want_only" -eq 0 ] || { echo "usage: --only needs a unit name" >&2; exit 2; }
 
 repo=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 dest="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
@@ -44,11 +50,15 @@ units=()   # unit names (top-level files only)
 for src in "$repo"/services/*/systemd; do
   [ -d "$src" ] || continue
   while IFS= read -r rel; do
+    if [ "${#only[@]}" -gt 0 ]; then
+      owner=${rel%%/*}; owner=${owner%.d}
+      case " ${only[*]} " in *" $owner "*) ;; *) continue ;; esac
+    fi
     files+=("$src|$rel")
     case "$rel" in */*) ;; *) units+=("$rel") ;; esac
   done < <(find "$src" -type f -printf '%P\n' | sort)
 done
-if [ "${#files[@]}" -eq 0 ]; then echo "no units under $repo/services/*/systemd" >&2; exit 1; fi
+if [ "${#files[@]}" -eq 0 ]; then echo "no units under $repo/services/*/systemd matching ${only[*]:-any}" >&2; exit 1; fi
 
 # WantedBy= targets of a unit file ([Install] section only); empty when the unit has no [Install].
 wanted_by() {

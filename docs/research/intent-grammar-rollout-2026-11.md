@@ -1,6 +1,6 @@
 # Intent grammar rollout: what answers without a model now, measured
 
-Ticket: alex-mextner/aisis#107 (audit: `intent-coverage-audit-2026-11.md`, plan §7). Date: 2026-11-16. Code: `services/yandex-station/code/intent_grammar/`
+Ticket: aisis-agent/aisis#107 (audit: `intent-coverage-audit-2026-11.md`, plan §7). Date: 2026-11-16. Code: `services/yandex-station/code/intent_grammar/`
 (engine, grammar, back-test), `intent_route.py` (the adapter route), `timers.py`, `ha_actions.py`, `services/yandex-station/overlays/intent-grammar/` (quasar hook).
 
 Labels: **[measured]** run by the back-test on the labelled corpora, **[INFERENCE]** my reasoning, not observed, **[not verified live]** written and unit-tested, never run against the real speaker, Home Assistant or the audio path.

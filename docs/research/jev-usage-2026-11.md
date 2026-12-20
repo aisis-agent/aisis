@@ -1,6 +1,6 @@
 # Jev in the speaker stack: where it is used, how to run it, what it measured
 
-Ticket: alex-mextner/aisis#124 (owner ask, 2026-11-16: «On Jev there is no breakdown: where we decided to use it and how to use it, etc.»). Date: 2026-11-16. Related: #107 (intent coverage, the code), #106 (fast-model benchmark), #88 (three-route design).
+Ticket: aisis-agent/aisis#124 (owner ask, 2026-11-16: «On Jev there is no breakdown: where we decided to use it and how to use it, etc.»). Date: 2026-11-16. Related: #107 (intent coverage, the code), #106 (fast-model benchmark), #88 (three-route design).
 Specs that name Jev: `docs/specs/040-model-router-and-providers.md` (routing chain, «Jev is optional»), `120-aggregator-assistant.md` (tool-group choice), `docs/research/existing-systems.md` (what Jev is suited for), `docs/architecture/contracts.md` (`RouteDecisionProvider`).
 
 Labels: **[jev-bench]** `bench_jev.py` live run over the speaker corpora (562 calls), **[measured now]** a run made for this document on 2026-11-16 (§3.2, §4.7, scripts in §8), **[FastModelBench]** numbers copied from [fast-llm-bench-2026-11.md](fast-llm-bench-2026-11.md) (§5; that document is authoritative if it differs), **[replay]** the grammar code run offline over text, **[INFERENCE]** my reasoning, not observed, **[not verified]** nobody checked.

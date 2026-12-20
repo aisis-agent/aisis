@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 
-LISTEN_HOST = os.environ.get("LISTEN_HOST", "192.168.0.56")
+LISTEN_HOST = os.environ.get("LISTEN_HOST") or os.environ.get("AISIS_HOST_ADDR", "127.0.0.1")
 LISTEN_PORT = int(os.environ.get("LISTEN_PORT", "31116"))
 TARGET_HOST = os.environ.get("TARGET_HOST", "127.0.0.1")
 TARGET_PORT = int(os.environ.get("TARGET_PORT", "31116"))

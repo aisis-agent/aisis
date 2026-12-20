@@ -27,7 +27,7 @@ A failed or stale read cannot become an optimistic requested volume, and a
 different level observed after a human action is published as observed.
 
 The installed behavior was reproduced in genuine CI before this change:
-[baseline run 44439689803](https://github.com/alex-mextner/aisis/actions/runs/44439689803)
+[baseline run 44439689803](https://github.com/aisis-agent/aisis/actions/runs/44439689803)
 left HA at zero after the native boundary had restored four. The unchanged
 volume regression also exposed the cooldown and concurrent-read cases. Separate
 config-flow expectations were corrected to the existing `api_token` key.
@@ -58,4 +58,4 @@ The separate announcement guard must remain held until timely HA publication is
 actually proved. No optimistic state, broader deadline or polling change is part
 of this repair.
 
-Tracking: https://github.com/alex-mextner/aisis/issues/174
+Tracking: https://github.com/aisis-agent/aisis/issues/174

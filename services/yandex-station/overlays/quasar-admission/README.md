@@ -1,6 +1,6 @@
 # Only the voice front and this host may talk to the quasar server
 
-Ticket [#202](https://github.com/alex-mextner/aisis/issues/202) (retro-review [#186](https://github.com/alex-mextner/aisis/issues/186)). The same change is
+Ticket [#202](https://github.com/aisis-agent/aisis/issues/202) (retro-review [#186](https://github.com/aisis-agent/aisis/issues/186)). The same change is
 the commit «fix: admit only known clients to the UniProxy and HTTP surface» of the public fork
 [alex-mextner/aisis-quasar](https://github.com/alex-mextner/aisis-quasar); `prepare_overlay.py` applies it to the exact sources of the running image.
 
@@ -121,7 +121,7 @@ Check that Home Assistant still reaches the speaker (a text-to-speech call from 
 ## What this does not cover
 
 * The speaker-facing kit (`aisis-station-kit` `:18080/:18443`, bound to the LAN address) and the dashboard (`:8781`, all interfaces) are other services with their own exposure; the
-  kit's overlay problem is [#189](https://github.com/alex-mextner/aisis/issues/189).
+  kit's overlay problem is [#189](https://github.com/aisis-agent/aisis/issues/189).
 * **The voice front launders its clients.** Everything the front forwards arrives from the front's address, so a LAN device that talks to the front directly (instead of the speaker) is admitted like the speaker
   unless the front itself only accepts the speakers' addresses; the known-station rule (WebSocket id, HTTP `device_id`) is what is left against it, and `GET /quasar.yandex.net/glagol/device_list` has no
   device id. Closing this needs the front's own access list (a separate host) or `AISIS_EDGE_TOKEN` with the front adding `x-aisis-edge-token` for the speakers' addresses only. Not done here.

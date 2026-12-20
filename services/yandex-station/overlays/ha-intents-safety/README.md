@@ -2,7 +2,7 @@
 
 Two defects of `backend/ha-intents.ts` (the quasar fast-intent layer, part of the image; its source is the public fork
 [aisis-quasar](https://github.com/alex-mextner/aisis-quasar)), found by the retro-review of the aisis-quasar patch range
-(https://github.com/alex-mextner/aisis/issues/186) and fixed under https://github.com/alex-mextner/aisis/issues/202. The fix ships twice,
+(https://github.com/aisis-agent/aisis/issues/186) and fixed under https://github.com/aisis-agent/aisis/issues/202. The fix ships twice,
 identical in logic: as a patch commit in the fork, and as this overlay on the exact sources of the running image.
 
 ## Finding 2: a negated phrase is run, and a negated answer confirms

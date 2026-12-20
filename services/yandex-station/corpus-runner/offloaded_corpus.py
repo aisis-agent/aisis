@@ -214,7 +214,7 @@ def inventory_entries(manifest, include_fixtures=True):
 def validate_adapter_layer(manifest):
     adapter = manifest["adapter_layer"]
     require(adapter.get("schema") == "aisis-adapter-layer-source/v1"
-            and adapter.get("source_repo") == "https://github.com/alex-mextner/aisis",
+            and adapter.get("source_repo") == "https://github.com/aisis-agent/aisis",
             "adapter source authority differs")
     require(all(adapter.get(key) == value for key, value in ADAPTER_REVISION.items()),
             "adapter source revision differs")

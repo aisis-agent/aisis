@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ha_client  # noqa: E402
 import ha_fakes  # noqa: E402
 
-CLIENT_ID = "http://192.168.0.56:8781/"
+CLIENT_ID = "http://192.0.2.10:8781/"
 UUID = "1e0f21555ff04f0e9867e454428ccebd"
 
 
@@ -199,8 +199,8 @@ class SignInTests(unittest.TestCase):
 
     def test_authorize_url_is_the_standard_one(self):
         url = ha_client.authorize_url("http://ha:8123/", CLIENT_ID, CLIENT_ID + "ha/callback", "s1")
-        self.assertEqual(url, "http://ha:8123/auth/authorize?client_id=http%3A%2F%2F192.168.0.56%3A8781%2F&redirect_uri="
-                              "http%3A%2F%2F192.168.0.56%3A8781%2Fha%2Fcallback&state=s1")
+        self.assertEqual(url, "http://ha:8123/auth/authorize?client_id=http%3A%2F%2F192.0.2.10%3A8781%2F&redirect_uri="
+                              "http%3A%2F%2F192.0.2.10%3A8781%2Fha%2Fcallback&state=s1")
 
     def test_the_code_becomes_a_refresh_token_and_that_an_access_token(self):
         tokens = ha_client.exchange_code(self.ha.url, CLIENT_ID, self.ha.issue_code(CLIENT_ID))

@@ -25,7 +25,7 @@ processor socket) reads «текстовый запрос к адаптеру».
 ## Dependency chain
 
 ```text
-Yandex Station Mini (rooted, LAN 192.168.0.56)
+Yandex Station Mini (rooted, LAN 192.0.2.10)
   └─ quasar.yandex.net/.ru + scbh → tls-voice (443, aisis-yandex network compose)
        └─ switch-prod nginx :31115/31116/31114 (project aisis-voice, bluegreen/)
             └─ active quasar color: aisis-quasar-prod-blue :31215/31216/31214
@@ -36,9 +36,9 @@ Yandex Station Mini (rooted, LAN 192.168.0.56)
                  │    ├─ embed aisis-station-embed          (e5-small ONNX memory sidecar)
                  │    └─ ha-cli :8795                      (Home Assistant proxy w/ state cache)
                  └─ stt aisis-station-stt :31121            (streaming gateway → Wyoming whisper
-                                                            tcp://100.75.131.84:10300, CUDA)
+                                                            tcp://100.64.0.1:10300, CUDA)
 support services: aisis-station-kit :18080 (eQuasar sync server, ~/lite-kit),
-  aisis-station-lan-proxy (192.168.0.56:31116 → 127.0.0.1:31116), aisis-clipfeed
+  aisis-station-lan-proxy (192.0.2.10:31116 → 127.0.0.1:31116), aisis-clipfeed
   (Telegram clip feed + ASR truth), aisis-dashboard :8781, aisis-failover (watchdog)
 ```
 
@@ -62,7 +62,28 @@ support services: aisis-station-kit :18080 (eQuasar sync server, ~/lite-kit),
 **Who may connect.** Nothing in the quasar server authenticates a speaker: any client that reaches `:31115` (or a colour's own port) can send text turns to the Home Assistant
 fast-intent layer, mint glagol tokens and read every speaker's private key, and the API behind the LAN proxy can make the speakers say anything. The quasar layer therefore
 admits only this host and `AISIS_ALLOWED_CLIENTS` (the voice front), binds a colour to loopback and checks the station id (`overlays/quasar-admission`, with the firewall rules to
-apply today and the steps before the flip); the LAN proxy forwards only for `ALLOWED_PEERS` (`~/.config/aisis/lan-proxy.env`). Ticket [#202](https://github.com/alex-mextner/aisis/issues/202).
+apply today and the steps before the flip); the LAN proxy forwards only for `ALLOWED_PEERS` (`~/.config/aisis/lan-proxy.env`). Ticket [#202](https://github.com/aisis-agent/aisis/issues/202).
+
+**Who needs the other host ports (#218).** Nothing below has a login of its own, so each is limited to the clients that need it:
+
+| Port | Needs it | Control in the repository / what is left for the host |
+|------|----------|--------------------------------------------------------|
+| 8781 dashboard | the owner over the tailnet, this host | refuses every other client with 403 (`client_allowed` in `dashboard.py`: loopback, the tailnet 100.64.0.0/10, plus `AISIS_DASHBOARD_ALLOWED`, comma separated IPs/CIDRs); `AISIS_DASHBOARD_BIND` narrows the listening address |
+| 18080 kit (speaker sync) | the speakers (through the `tls-voice` front) | bound to `AISIS_HOST_ADDR` (`addresses.env`); the LAN must reach it, so restrict it on the host firewall to the speaker's address: `nft add rule inet filter input ip saddr != <speaker> tcp dport 18080 drop` (not applied by the repository) |
+| 8782 Dozzle | the owner | a container started outside this repository: publish it as `127.0.0.1:8782:8080` (or the tailnet address) and drop the all-interfaces publish; it shows what is said in the room |
+| 18789 OpenClaw gateway | this host, the tailnet | bind it to loopback or the tailnet address in the OpenClaw config (`AISIS_OPENCLAW_URL` names where the dashboard reaches it) |
+
+The dashboard answers 403 to a request from any other LAN device only after the unit is restarted with this version; run
+`curl -s -o /dev/null -w '%{http_code}\n' http://<host-lan-address>:8781/` from a second LAN device to see it.
+
+**Adapter token (#39).** With `AISIS_ADAPTER_TOKEN` set in `runtime.env` the adapter refuses `/processor`, `/v1/audio/speech` and every other
+route without `Authorization: Bearer <token>` (401); with it unset it logs a warning at start. The compose files pass the same value to the quasar
+container: its TTS backend sends it as the OpenAI key (`TTS_OPENAI_API_KEY`), its processor WebSocket as `?token=` in `PROCESSOR_BASIC_URL`
+(the backend sends no header; the adapter reads the query token for `/processor` only), and the grammar hook as a bearer. `gen_fillers.py`, `operate.py`
+and the STT gateway send it too. Enable it by adding one random line to `runtime.env` and recreating the quasar colour and restarting the adapter and the STT gateway together.
+
+**Private addresses (#187).** The host and speaker addresses, the Station id and the OpenClaw URL are not in the code: they come from
+`~/.config/aisis/addresses.env` (schema: `addresses.env.example`), loaded by the dashboard, adapter, STT, LAN proxy, kit and failover units.
 
 ## Who answers what
 
@@ -128,7 +149,7 @@ The quasar-server source of the running image is the public fork
 [alex-mextner/aisis-quasar](https://github.com/alex-mextner/aisis-quasar) (GPL-3.0, upstream
 [v3rt3p/quasar-server](https://github.com/v3rt3p/quasar-server)). `quasar-source.lock` pins its repository, tag, 40-hex commit and the
 production image (name and immutable id) whose sources that commit reproduces; today `aisis-ha-direct-20261128`.
-This is the recovery and audit path of https://github.com/alex-mextner/aisis/issues/108: a lost image or host is rebuilt from the
+This is the recovery and audit path of https://github.com/aisis-agent/aisis/issues/108: a lost image or host is rebuilt from the
 tag, and `verify_quasar_image.py` proves a running image carries exactly those sources.
 
 ```bash
@@ -139,7 +160,7 @@ docker build -t aisis-quasar:recovery-<date> "$AISIS_QUASAR_SOURCE"   # upstream
 
 Not yet supported: **deploying** an image built that way. The corpus-evidence protocol only accepts a candidate that is exactly one
 `COPY src /src` layer over a base image with overlay provenance (`deploy.sh` `build_image overlay`), which a from-scratch build is
-not; teaching the protocol a checkout-built candidate is part of https://github.com/alex-mextner/aisis/issues/188. Until then the
+not; teaching the protocol a checkout-built candidate is part of https://github.com/aisis-agent/aisis/issues/188. Until then the
 overlay path above is the only deploy path and nothing in it changed. `verify_quasar_image.py` only reads the image
 (`docker create --pull=never` + `docker cp`, no run, no environment). The Home Assistant credential is never in the image or the
 repository: the container reads the dashboard's connection store (`/run/aisis-ha/connection.json`, mounted read-only) at run time.

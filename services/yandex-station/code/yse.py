@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import re
 import socket
 import subprocess
@@ -18,7 +19,7 @@ import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-SPEAKER_HOST = "192.168.0.148"
+SPEAKER_HOST = os.environ.get("AISIS_SPEAKER_ADDR", "")
 TARGET = "yandexmini_2"
 REGISTRY_URL = "https://repo.yse.wtf/v2/index.json"
 REGISTRY_TTL_S = 600

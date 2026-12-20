@@ -1,6 +1,6 @@
 # Intent coverage audit: what the speaker answers without an LLM, and the plan to reach 90 %
 
-Ticket: alex-mextner/aisis#107. Audit date: 2026-11-16. Owner ask: how many intents exist and what is the hit rate; which language constructs the parsers support; how similar this is to the calendar bot; and finish so the speaker answers **without an LLM, instantly, in 90 % of cases**, with a nightly analysis that adds, consolidates and back-tests intents.
+Ticket: aisis-agent/aisis#107. Audit date: 2026-11-16. Owner ask: how many intents exist and what is the hit rate; which language constructs the parsers support; how similar this is to the calendar bot; and finish so the speaker answers **without an LLM, instantly, in 90 % of cases**, with a nightly analysis that adds, consolidates and back-tests intents.
 
 Labels used for every number: **[measured]** counted from the stores/logs/code during this audit, **[hand-labelled]** my own judgement of one utterance, **[replay]** the deployed deterministic code run offline over text, **[INFERENCE]** reasoning, not observed. The comparison of fast models (Cerebras Qwen 3.8 27B, gpt-oss-120b, Sonnet, Haiku 5.5) is ticket #106 and is not repeated here; this audit only fixes what share of traffic those models would ever see.
 

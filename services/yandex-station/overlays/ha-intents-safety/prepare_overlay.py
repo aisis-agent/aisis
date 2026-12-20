@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the quasar overlay that stops the fast-intent layer from acting on a negated phrase and from mixing its speakers up.
 
-Two defects of the layer (retro-review of the aisis-quasar patch range, ticket alex-mextner/aisis#186, fixes in #202):
+Two defects of the layer (retro-review of the aisis-quasar patch range, ticket aisis-agent/aisis#186, fixes in #202):
 
 1. Negation. The layer reads a verb and a noun and nothing else: «не включай чайник» switched the kettle plug on, «не выключай свет»
    switched the lights off, «не тише» lowered the volume, and «не делай», «не давай», «не точно», «нет, давай» were taken for a «да» to

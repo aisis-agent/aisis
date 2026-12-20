@@ -24,17 +24,17 @@ const areaOf: Record<string, string> = {
   'light.motion_light_motion_light': 'Прихожая',
   'climate.kondei_1': 'Гостиная', 'climate.kondei_2': 'Второй этаж',
   // one player per station, named after its device id
-  'media_player.aisis_speaker_m00zrw3008rajg': 'Студия',
-  'media_player.yandex_station_m0011hm00z86hg': 'Гостиная',
+  'media_player.aisis_speaker_test0station01': 'Студия',
+  'media_player.yandex_station_m0011htest0station2': 'Гостиная',
   'media_player.stantsiia_mini_gostinaia': 'Гостиная',
   'media_player.yandex_station_m10dst310hxnpk': 'Спальня',
   'media_player.yandex_station_m0floor2': 'Второй этаж',
   'media_player.yandex_station_m0corner0': 'Угол',
   // the Studio speaker's player also exists under the Yandex integration, in another area: the AISIS one must win
-  'media_player.yandex_station_m00zrw3008rajg': 'Кухня'
+  'media_player.yandex_station_test0station01': 'Кухня'
 }
-const STUDIO = 'M00ZRW3008RAJG'
-const LIVING = 'M0011HM00Z86HG'
+const STUDIO = 'TEST0STATION01'
+const LIVING = 'M0011HTEST0STATION2'
 const BEDROOM = 'M10DST310HXNPK'
 const SECOND_FLOOR = 'M0FLOOR2'
 const CORNER = 'M0CORNER0'
@@ -138,7 +138,7 @@ async function say (text: string, deviceId?: string) {
   check('unknown station: the living room (previous default)', JSON.stringify(touched()) === '["light.gostinaia_globus_socket_1"]', touched())
   await say('включи свет', CORNER)
   check('station in a non-room area: the living room (previous default)', JSON.stringify(touched()) === '["light.gostinaia_globus_socket_1"]', touched())
-  await say('включи свет', 'm00zrw3008rajg')
+  await say('включи свет', 'test0station01')
   check('device id case does not matter', JSON.stringify(touched()) === JSON.stringify(STUDIO_LIGHTS), touched())
 }
 
@@ -178,7 +178,7 @@ async function say (text: string, deviceId?: string) {
   check('speakerArea: only media players count (a sensor named after the station is not its room)',
     speakerArea(new Map([['sensor.aisis_speaker_m0sensor0_connected', 'Кухня'], ['sensor.yandex_station_m0sensor0', 'Кухня']]), 'M0SENSOR0') === undefined, null)
   check('speakerArea: an id is matched whole, never as the tail of a longer one',
-    speakerArea(new Map([['media_player.yandex_station_xm00zrw3008rajg', 'Кухня']]), STUDIO) === undefined, null)
+    speakerArea(new Map([['media_player.yandex_station_xtest0station01', 'Кухня']]), STUDIO) === undefined, null)
 }
 
 rmSync(AMBIGUITY_FILE, { force: true })

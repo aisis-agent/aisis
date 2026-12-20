@@ -1,6 +1,6 @@
 # Fast LLM benchmark and per-task-type routing, November 2026
 
-Ticket: alex-mextner/aisis#106 (relates to #88, the three-route design in [fast-llm-routing.md](fast-llm-routing.md)). Measured 2026-11-16 from `ubuntu-pc`, the owner's PC (not the speaker host). Harness: `scripts/bench_fast_llm.py`. Results in `fast-llm-bench-data/results/`: `report.json` (every metric behind the tables), `smalltalk-replies-and-judgements.json` (the 80 small-talk replies, blind rubric scores and side-by-side verdicts, readable), `raw-per-call.tar.gz` (every call: text, timings, tokens; unpack into an output directory and run `report` on it).
+Ticket: aisis-agent/aisis#106 (relates to #88, the three-route design in [fast-llm-routing.md](fast-llm-routing.md)). Measured 2026-11-16 from `ubuntu-pc`, the owner's PC (not the speaker host). Harness: `scripts/bench_fast_llm.py`. Results in `fast-llm-bench-data/results/`: `report.json` (every metric behind the tables), `smalltalk-replies-and-judgements.json` (the 80 small-talk replies, blind rubric scores and side-by-side verdicts, readable), `raw-per-call.tar.gz` (every call: text, timings, tokens; unpack into an output directory and run `report` on it).
 
 Labels: **[here]** measured by this harness, **[vendor]** a provider's own figure, **[INFERENCE]** reasoning, not observed. All results are one run on one day: n is small (47 to 149 items per metric), so differences of a few points are noise (§7).
 

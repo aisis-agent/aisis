@@ -27,7 +27,7 @@ const sent: SpotterClip[] = []
 const settle = async (): Promise<void> => await new Promise(resolve => setImmediate(resolve))
 function recorder (sink: (clip: SpotterClip) => Promise<void> = async clip => { sent.push(clip) }, now?: () => number) {
   sent.length = 0
-  return new SpotterClipRecorder('M00ZRW3008RAJG', sink, now)
+  return new SpotterClipRecorder('TEST0STATION01', sink, now)
 }
 
 // 1. The 2026-11-16 15:53 shape: one LogSpotter per mic channel (streams 1 and 3), then the audio of each.
@@ -45,7 +45,7 @@ function recorder (sink: (clip: SpotterClip) => Promise<void> = async clip => { 
   check('one clip for the command, not one per channel', sent.length === 1, sent.length)
   check('the channel with the most audio wins', sent[0]?.audio.length === 1441 && sent[0].audio[0] === 1, sent[0]?.audio.length)
   check('the clip carries the transcript, the station and the frame count', sent[0]?.transcript === 'включи свет' &&
-    sent[0].deviceId === 'M00ZRW3008RAJG' && sent[0].frames === 3 && sent[0].source === COMMANDS, sent[0])
+    sent[0].deviceId === 'TEST0STATION01' && sent[0].frames === 3 && sent[0].source === COMMANDS, sent[0])
   spotter.flush()
   await settle()
   check('a flushed command is not posted twice', sent.length === 1, sent.length)

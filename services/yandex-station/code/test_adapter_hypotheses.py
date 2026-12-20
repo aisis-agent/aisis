@@ -52,6 +52,12 @@ class EndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.post(BODY, headers={})).status, 401)
         self.assertEqual(self.adapter.hypotheses.stats()["entries"], 0)
 
+    async def test_processor_websocket_authenticates_by_the_token_in_its_url_only_there(self):
+        self.assertEqual((await self.client.get("/processor?token=nope")).status, 401)
+        self.assertEqual((await self.client.get("/processor")).status, 401)
+        self.assertNotEqual((await self.client.get("/processor?token=" + TOKEN)).status, 401)   # past auth: not a websocket upgrade
+        self.assertEqual((await self.client.post("/asr/hypotheses?token=" + TOKEN, data="{}")).status, 401)
+
     async def test_bad_bodies_are_answered_200_and_not_kept(self):
         bad = {
             "not json": {"raw": b"{nope"},
