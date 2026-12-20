@@ -74,6 +74,18 @@ class DecideTests(unittest.IsolatedAsyncioTestCase):
                 decision = await fast.decide(phrase)
                 self.assertEqual((decision.kind, decision.reason), (kind, reason))
 
+    async def test_an_indefinite_pronoun_or_a_comparative_chem_is_not_a_question(self):
+        fast = tier(Scripted(reply("COMMAND")))
+        for phrase in ("Включи что-нибудь", "поставь что-то спокойное", "сделай громче чем сейчас", "сделай тише чем было"):
+            with self.subTest(phrase):
+                self.assertEqual((await fast.decide(phrase)).kind, "command")
+        for phrase in ("включи что играло", "поставь чем занимается свет", "сделай что нибудь как раньше", "её чем включить", "включи новости-то"):
+            with self.subTest(phrase):
+                self.assertEqual((await fast.decide(phrase)).reason, "command_no_stem")
+
+    async def test_a_coherent_phrase_the_model_mislabels_garbled_stays_with_the_brain_even_with_an_indefinite_pronoun(self):
+        self.assertEqual((await tier(Scripted(reply("GARBLED"))).decide("скажи что-нибудь")).reason, "garbled_fact")
+
     async def test_an_answer_word_is_never_noise(self):
         fast = tier(Scripted(reply("GARBLED")))
         for phrase in ("Да", "нет", "Не надо"):
